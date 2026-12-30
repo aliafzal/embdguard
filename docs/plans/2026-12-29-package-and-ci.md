@@ -154,7 +154,7 @@ def test_duplicate_table_names_are_refused():
 
 **Files:** Modify `pyproject.toml`, `src/embedguard/examples/common.py`, `.github/workflows/test.yml`, tests that build models; Create `tests/test_torchrec_plain.py`
 
-- [ ] Add a `torchrec` CI job, Linux and Python 3.12, installing TorchRec 1.9.2 with the `fbgemm-gpu` 1.9.0 and PyTorch CPU builds that match it, from `https://download.pytorch.org/whl/cpu`. Write the exact PyTorch version into the workflow. A mismatch shows up as an error loading `fbgemm_gpu_py.so`.
+- [ ] Add a `torchrec` CI job, Linux and Python 3.12, installing `torch==2.14.0`, `fbgemm-gpu==1.9.0` and `torchrec==1.9.2` from `https://download.pytorch.org/whl/cpu`. TorchRec's release notes name this set. A mismatch shows up as an error loading `fbgemm_gpu_py.so`.
 - [ ] Write the tests, which skip when TorchRec is missing:
 
 ```python
@@ -167,7 +167,8 @@ def test_guard_records_lookups_on_real_torchrec():
 ```
 
 - [ ] When that job is green, delete the stand-ins from `examples/common.py`. Importing `embedguard.examples` without TorchRec raises `ImportError` with `TorchRec requires Linux on x86_64`. `import embedguard` still works everywhere.
-- [ ] Add the dependency: `torchrec>=1.9,<1.10; sys_platform == "linux" and platform_machine == "x86_64"`.
+- [ ] Add dependencies `torchrec>=1.9,<1.10`, `fbgemm-gpu>=1.9,<1.10` and `torch>=2.14,<2.15`, each with the marker `sys_platform == "linux" and platform_machine == "x86_64"`. Other platforms keep `torch>=2.0`. Set `requires-python = ">=3.10,<3.15"`.
+- [ ] Add a `pypi` CI job that installs the package from plain PyPI, with no extra index, and imports `torchrec`.
 - [ ] Tests that need example models skip without TorchRec. The `torchrec` job must fail if any of those tests are skipped, so a broken install cannot pass quietly.
-- [ ] Verify: all three jobs are green, and the `torchrec` job reports 0 skipped.
+- [ ] Verify: all four jobs are green, and the `torchrec` job reports 0 skipped.
 - [ ] Commits: `Test against real TorchRec`, `Depend on TorchRec on Linux`, `Remove the TorchRec stand-ins`

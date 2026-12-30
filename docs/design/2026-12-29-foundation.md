@@ -56,8 +56,8 @@ The project owner chose the first.
 
 - Import name and distribution name: `embedguard`, matching the project's name in its longer-term plan. The owner checks that the name is free on PyPI before release. If it is taken, use `embedguard-torchrec` for the distribution and keep the import name.
 - Layout: `src/embedguard/` holds today's `src/` contents. Imports become `from embedguard import EmbedGuard`. There are no users to keep compatible, so no `src` alias remains.
-- Python 3.10 or later, matching TorchRec.
-- Dependency: `torchrec>=1.9,<1.10` for 0.1.0. TorchRec 1.10.0 does not pin `fbgemm-gpu`, whose latest release is 1.9.0, so an open range would install a pair we have not tested. Raise the cap when a matching build is out.
+- Python 3.10 to 3.14. PyPI has no `fbgemm-gpu` build for 3.15 yet.
+- Dependencies on Linux x86_64 for 0.1.0: `torchrec>=1.9,<1.10`, `fbgemm-gpu>=1.9,<1.10` and `torch>=2.14,<2.15`. TorchRec 1.9 is released for exactly fbgemm-gpu 1.9.0 and PyTorch 2.14.0 but does not pin them, so without these limits pip installs a mismatched set. Raise all three together.
 - PyPI's `fbgemm-gpu` wheels are Linux x86_64 only, so the requirement carries a marker for that platform. Elsewhere the detectors and benchmark metrics install and test without TorchRec. Creating a guard there raises an error saying which platform TorchRec needs.
 - The pure-PyTorch stand-ins for `EmbeddingBagCollection` and `KeyedJaggedTensor` are removed. They hid the sharding failure.
 - The sample models (`TwoTower`, `DLRM`) move to `embedguard.examples`. They are not the product.
@@ -65,15 +65,16 @@ The project owner chose the first.
 
 ### Observing a model
 
-One small interface, `TableObserver`, yields for each table and step the row IDs looked up and the gradient that reached the lookup output.
+One small interface, `TableObserver`, yields one record per lookup: the table, the global row IDs with their counts, and the training step they belong to. Gradients are optional and off by default, because no supported detector needs them.
 
-- **Plain collection:** the existing forward and backward hooks.
-- **Sharded collection:** `register_post_lookup_tracker_fn`, a public method on TorchRec's sharded embedding modules, present in 1.5, 1.7 and 1.9.2. It receives the features and the looked-up embeddings. Gradients come from a tensor hook on those embeddings, which also works when the optimizer runs inside the backward pass.
-- **The slot holds one callback.** TorchRec replaces an existing one with only a log warning, and its own model trackers use the same slot. The observer wraps any callback it finds, calls it first, and restores it on detach. A callback registered after ours displaces us, so the guard checks each step that it is still installed, and raises if not.
-- **Row numbers need converting.** Under row-wise sharding, TorchRec's source indicates IDs are local to the shard. The observer adds the shard's row offset so alerts name the global row. The first sharded test plants a known row on the second shard and checks the ID reported.
-- **Real lookup counts.** The observer passes on how many times each row was looked up, not only which rows.
-- **Sharding types:** table-wise, row-wise and column-wise. Column-wise puts each row on several ranks, so only the rank holding the first column slice counts it. Any other type raises an error naming the table and its sharding type.
-- **Across ranks:** each rank watches the rows it counts. Every `sync_interval` steps, ranks combine only their top candidate rows and summary totals, never full tables. Rank 0 returns the combined alerts.
+- **Plain collection:** hooks on each `nn.EmbeddingBag`. TorchRec calls a bag once per feature, so records are appended, never overwritten, and duplicate IDs are kept.
+- **Sharded collection:** a forward hook on each entry of the sharded module's `_lookups`. TorchRec's own callback slot was considered and rejected: it holds one callback, does not say which lookup fired, and is ambiguous when tables share a feature. Tables are matched by key position through `grouped_configs`, not by feature name. `_lookups` is a private attribute, so the TorchRec version is capped, and the guard checks each step that the lookups have not been rebuilt by resharding.
+- **All sharding types,** worked out from shard metadata. On two hosts the default planner uses table-row-wise and data-parallel for most tables, so refusing them would exclude typical production jobs. Global row = local ID + the shard's row offset. A shard is counted only if its column offset is 0. Data-parallel tables use offset 0 and sum over all ranks. Virtual-table kernels are refused with an error naming the table.
+- **Overlapping steps:** some training pipelines look up batch i+1 before finishing batch i, so each record carries its own step, and `guard.step()` collects completed records.
+- **Evaluation passes** are ignored: a lookup whose output does not require a gradient is not recorded.
+- **Weights:** drift needs a separate `read_rows(table, local_ids)` for candidate rows only. It is refused on cached or key-value kernels, where weights on the host can be stale.
+- **Across ranks:** every `sync_interval` steps, ranks combine only their top candidate rows and summary totals, never full tables, over their own process group. The exchange includes an error flag, so a failure on one rank raises on all of them instead of leaving the others waiting.
+- **Cost:** counting stays on the device with fixed-shape operations. No `unique()`, `.item()` or `.cpu()` on every step. Results are copied without blocking at `sync_interval`, so an alert may arrive a few steps late and carries the step it refers to.
 
 ### Detectors
 
@@ -115,7 +116,8 @@ GitHub Actions on Linux runs on every pull request:
 
 - unit tests without TorchRec
 - integration tests with the CPU builds of TorchRec 1.9.2, unsharded
-- two-process sharded tests over gloo, for table-wise, row-wise and column-wise sharding
+- two-process sharded tests over gloo, for each sharding type that can run there. Sharding plans are written by hand, because the planner leaves out row-wise on CPU. Use SGD or Adagrad, because the CPU kernels lack Adam
+- one job that installs from plain PyPI, to catch a mismatched dependency set
 - build the wheel, install it in a clean environment, and run the README example
 
 Before release, the owner runs the README example and the sharded tests on two real GPUs. CI has no GPU, and CPU tests over gloo do not exercise TorchRec's GPU kernels or NCCL. A two-GPU Kaggle notebook is enough. If this has not been done, the release notes say GPU use is untested.
