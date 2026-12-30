@@ -69,7 +69,7 @@ def test_research_model_does_not_import_the_package():
 
 **Produces:** `from embedguard import EmbedGuard, Alert, BaseDetector, __version__`; `embedguard.examples` with the names `src.models` exported
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
 
 ```python
 def test_public_names():
@@ -85,14 +85,14 @@ def test_log_path_creates_missing_folder(tmp_path):
     assert (tmp_path / "new" / "log.jsonl").exists()
 ```
 
-- [ ] Move files with `git mv` so history follows. Commit the move, imports and tests together so every commit passes.
-- [ ] `pyproject.toml`: name `embedguard`, version `0.1.0.dev0`, `license = "BSD-3-Clause"`, `readme`, repository URL, `requires-python = ">=3.10"`, dependencies `torch>=2.0` and `numpy>=1.20`, `[tool.setuptools.packages.find] where = ["src"]`, and `setuptools>=77` (needed for the license field). TorchRec is added in Task 7.
-- [ ] `.gitignore`: add `.venv/`, `build/`, `dist/`, `*.egg-info/`.
-- [ ] `tests/conftest.py`: remove the `sys.path` insertion. Tests run against `pip install -e ".[dev]"`.
-- [ ] `eval_movielens.py`: only `dlattack_research` uses the name `src` now, so delete the module-swapping block and keep one `sys.path` insertion for it.
-- [ ] In the four notebooks, change imports only. Do not change saved outputs.
-- [ ] Verify: `pytest tests/` passes; `python run_evaluation.py --detectors access_frequency` prints a table.
-- [ ] Commits: `Move the code into an embedguard package`, `Add the BSD-3-Clause license`, `Update notebooks to the new package name`
+- [x] Move files with `git mv` so history follows. Commit the move, imports and tests together so every commit passes.
+- [x] `pyproject.toml`: name `embedguard`, version `0.1.0.dev0`, `license = "BSD-3-Clause"`, `readme`, repository URL, `requires-python = ">=3.10"`, dependencies `torch>=2.0` and `numpy>=1.20`, `[tool.setuptools.packages.find] where = ["src"]`, and `setuptools>=77` (needed for the license field). TorchRec is added in Task 7.
+- [x] `.gitignore`: add `.venv/`, `build/`, `dist/`, `*.egg-info/`.
+- [x] `tests/conftest.py`: remove the `sys.path` insertion. Tests run against `pip install -e ".[dev]"`.
+- [x] `eval_movielens.py`: only `dlattack_research` uses the name `src` now, so delete the module-swapping block and keep one `sys.path` insertion for it.
+- [x] In the four notebooks, change imports only. Do not change saved outputs.
+- [x] Verify: `pytest tests/` passes; `python run_evaluation.py --detectors access_frequency` prints a table.
+- [x] Commits: `Move the code into an embedguard package`, `Add the BSD-3-Clause license`, `Update notebooks to the new package name`
 
 ### Task 4: Separate unproven parts
 
