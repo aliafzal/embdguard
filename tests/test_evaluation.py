@@ -1,10 +1,10 @@
 """Tests for the evaluation framework."""
 import pytest
-from src.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
-from src.evaluation.sensitivity import sweep, format_sweep_results
-from src.evaluation.compare import compare, format_comparison
-from src.detectors.access_frequency import AccessFrequencyDetector
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
+from embedguard.evaluation.sensitivity import sweep, format_sweep_results
+from embedguard.evaluation.compare import compare, format_comparison
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
 
 
 class TestEvalResult:

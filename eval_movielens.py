@@ -1,6 +1,6 @@
-"""Evaluate EmbdGuard detectors on the full MovieLens-1M DLAttack pipeline.
+"""Evaluate EmbedGuard detectors on the full MovieLens-1M DLAttack pipeline.
 
-Loads a trained baseline, runs a multi-round DLAttack with EmbdGuard
+Loads a trained baseline, runs a multi-round DLAttack with EmbedGuard
 monitoring the poisoned retraining, and reports which detectors fire and when.
 
 Usage:
@@ -12,39 +12,21 @@ import sys, os, argparse, warnings
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 DLATTACK_DIR = os.path.join(REPO_ROOT, "dlattack_research")
 
-# Import EmbdGuard modules first (from REPO_ROOT/src/)
-sys.path.insert(0, REPO_ROOT)
+from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
+from embedguard.guard import EmbedGuard
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
 
-from src.models import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
-from src.guard import EmbdGuard
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
-from src.detectors.embedding_drift import EmbeddingDriftDetector
-from src.detectors.gradient_distribution import GradientDistributionDetector
-from src.detectors.temporal_access import TemporalAccessDetector
-
-# Save EmbdGuard's src module reference (including src.models)
-import src as embdguard_src
-_saved_src_modules = {k: v for k, v in sys.modules.items() if k == "src" or k.startswith("src.")}
-
-# Import dlattack modules by temporarily swapping sys.path
-# We need dlattack_research/ on path so its internal `from src.train import ...` works
+# The DLAttack replication's modules import each other as `src.*`
 sys.path.insert(0, DLATTACK_DIR)
-# Remove cached `src` module so Python re-discovers from dlattack dir
-# but preserve src.models* entries
-for key in list(sys.modules.keys()):
-    if key == "src" or (key.startswith("src.") and not key.startswith("src.models")):
-        del sys.modules[key]
 
 import src.dataset as dl_dataset
 import src.train as dl_train
 import src.attack as dl_attack
 import src.evaluate as dl_evaluate
-
-# Restore EmbdGuard's src module
-for k, v in _saved_src_modules.items():
-    sys.modules[k] = v
-sys.path.remove(DLATTACK_DIR)
 
 import torch
 import numpy as np
@@ -58,7 +40,7 @@ def get_target_item(train_df, min_count=20, max_count=100):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="EmbdGuard on MovieLens-1M DLAttack")
+    parser = argparse.ArgumentParser(description="EmbedGuard on MovieLens-1M DLAttack")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--m", type=int, default=5)
     parser.add_argument("--retrain-epochs", type=int, default=5)
@@ -101,7 +83,7 @@ def main():
     print(f"  Baseline HR@10={baseline_metrics['HR@K']:.4f} | "
           f"NDCG@10={baseline_metrics['NDCG@K']:.4f}")
 
-    # ── Run DLAttack with EmbdGuard monitoring ──
+    # ── Run DLAttack with EmbedGuard monitoring ──
     poisoned_train = train_df.copy()
     fake_user_id_start = n_users
     all_round_alerts = {}
@@ -148,10 +130,10 @@ def main():
         model = TwoTowerTrainTask(new_two_tower)
         optimizer = make_optimizer(model, lr=args.lr)
 
-        # Step 5: Retrain with EmbdGuard monitoring
+        # Step 5: Retrain with EmbedGuard monitoring
         # Thresholds tuned for MovieLens-1M scale (3706 items, ~5M samples/epoch)
-        print(f"  Retraining main model with EmbdGuard attached...")
-        guard = EmbdGuard(model)
+        print(f"  Retraining main model with EmbedGuard attached...")
+        guard = EmbedGuard(model)
         guard.add_detector(GradientAnomalyDetector(threshold_z=5.0, min_steps=50))
         guard.add_detector(AccessFrequencyDetector(concentration_threshold=3.0, min_steps=30))
         guard.add_detector(EmbeddingDriftDetector(

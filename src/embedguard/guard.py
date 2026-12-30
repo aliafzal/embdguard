@@ -1,9 +1,9 @@
-"""EmbdGuard orchestrator — the main entry point for embedding instrumentation."""
+"""EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
 import torch.nn as nn
 
-from src.hooks import EBCHooks
-from src.stats import StatAccumulator
-from src.log import JSONLLogger
+from embedguard.hooks import EBCHooks
+from embedguard.stats import StatAccumulator
+from embedguard.log import JSONLLogger
 
 
 def _find_ebcs(model: nn.Module) -> dict:
@@ -22,12 +22,12 @@ def _find_ebcs(model: nn.Module) -> dict:
     return ebcs
 
 
-class EmbdGuard:
+class EmbedGuard:
     """Embedding-level robustness instrumentation for TorchRec models.
 
     Usage::
 
-        guard = EmbdGuard(model)
+        guard = EmbedGuard(model)
         guard.add_detector(GradientAnomalyDetector())
 
         for batch in dataloader:
@@ -64,7 +64,7 @@ class EmbdGuard:
         if not ebcs:
             raise ValueError(
                 "No EmbeddingBagCollection found in model. "
-                "EmbdGuard requires a model with TorchRec EBC modules."
+                "EmbedGuard requires a model with TorchRec EBC modules."
             )
 
         for ebc_name, ebc in ebcs.items():
@@ -74,12 +74,12 @@ class EmbdGuard:
             for tname in hooks._table_names:
                 self._table_stats[tname] = StatAccumulator(window_size)
 
-    def add_detector(self, detector) -> "EmbdGuard":
+    def add_detector(self, detector) -> "EmbedGuard":
         """Register a detector. Returns self for chaining."""
         self._detectors.append(detector)
         return self
 
-    def add_defense(self, defense) -> "EmbdGuard":
+    def add_defense(self, defense) -> "EmbedGuard":
         """Register a defense. Installs hooks and returns self for chaining."""
         defense.apply(self._model)
         self._defenses.append(defense)

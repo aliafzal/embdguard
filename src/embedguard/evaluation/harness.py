@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 import torch
 import numpy as np
 
-from src.models import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
-from src.guard import EmbdGuard
+from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
+from embedguard.guard import EmbedGuard
 
 
 @dataclass
@@ -71,7 +71,7 @@ class AttackConfig:
 
 
 class EvalRun:
-    """Runs a clean→attack training loop with EmbdGuard attached.
+    """Runs a clean→attack training loop with EmbedGuard attached.
 
     Usage::
 
@@ -111,7 +111,7 @@ class EvalRun:
         optimizer = make_optimizer(model)
 
         # Attach guard with detectors
-        guard = EmbdGuard(model)
+        guard = EmbedGuard(model)
         for det in self._detectors:
             guard.add_detector(det)
 

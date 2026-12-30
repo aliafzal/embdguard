@@ -1,16 +1,16 @@
-"""End-to-end tests for EmbdGuard orchestrator."""
+"""End-to-end tests for EmbedGuard orchestrator."""
 import os
 import json
 import tempfile
 import torch
 import pytest
-from src.guard import EmbdGuard
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.guard import EmbedGuard
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
 
 
 def test_guard_attaches_to_model(small_model):
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
     assert len(guard._hooks_list) > 0
     assert len(guard._table_stats) > 0
     guard.detach()
@@ -19,11 +19,11 @@ def test_guard_attaches_to_model(small_model):
 def test_guard_rejects_model_without_ebc():
     model = torch.nn.Linear(10, 5)
     with pytest.raises(ValueError, match="No EmbeddingBagCollection"):
-        EmbdGuard(model)
+        EmbedGuard(model)
 
 
 def test_step_collects_stats(small_model, sample_kjt, sample_labels):
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
 
     loss, _ = small_model(sample_kjt, sample_labels)
     loss.backward()
@@ -40,7 +40,7 @@ def test_step_collects_stats(small_model, sample_kjt, sample_labels):
 
 def test_detector_integration(small_model, sample_kjt, sample_labels):
     """Run enough steps with a low min_steps detector to trigger checks."""
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
     guard.add_detector(GradientAnomalyDetector(min_steps=3, threshold_z=100.0))
 
     for _ in range(5):
@@ -54,14 +54,14 @@ def test_detector_integration(small_model, sample_kjt, sample_labels):
 
 
 def test_add_detector_chaining(small_model):
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
     result = guard.add_detector(GradientAnomalyDetector())
     assert result is guard  # returns self for chaining
     guard.detach()
 
 
 def test_summary(small_model, sample_kjt, sample_labels):
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
     for _ in range(3):
         loss, _ = small_model(sample_kjt, sample_labels)
         loss.backward()
@@ -77,7 +77,7 @@ def test_summary(small_model, sample_kjt, sample_labels):
 
 
 def test_context_manager(small_model, sample_kjt, sample_labels):
-    with EmbdGuard(small_model) as guard:
+    with EmbedGuard(small_model) as guard:
         loss, _ = small_model(sample_kjt, sample_labels)
         loss.backward()
         guard.step()
@@ -90,7 +90,7 @@ def test_logging(small_model, sample_kjt, sample_labels):
         log_path = f.name
 
     try:
-        guard = EmbdGuard(small_model, log_path=log_path)
+        guard = EmbedGuard(small_model, log_path=log_path)
         loss, _ = small_model(sample_kjt, sample_labels)
         loss.backward()
         guard.step()
@@ -105,7 +105,7 @@ def test_logging(small_model, sample_kjt, sample_labels):
 
 
 def test_get_stats(small_model, sample_kjt, sample_labels):
-    guard = EmbdGuard(small_model)
+    guard = EmbedGuard(small_model)
     loss, _ = small_model(sample_kjt, sample_labels)
     loss.backward()
     guard.step()
@@ -120,7 +120,7 @@ def test_get_stats(small_model, sample_kjt, sample_labels):
 
 def test_check_interval(small_model, sample_kjt, sample_labels):
     """Detectors should only run every check_interval steps."""
-    guard = EmbdGuard(small_model, check_interval=3)
+    guard = EmbedGuard(small_model, check_interval=3)
     det = GradientAnomalyDetector(min_steps=1, threshold_z=0.001)
     guard.add_detector(det)
 

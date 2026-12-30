@@ -1,4 +1,4 @@
-"""Run the EmbdGuard evaluation suite.
+"""Run the EmbedGuard evaluation suite.
 
 Evaluates detectors on a synthetic DLAttack scenario and reports metrics.
 
@@ -8,20 +8,16 @@ Usage:
     python run_evaluation.py --attack-ratio 0.5 --attack-steps 50
     python run_evaluation.py --sweep gradient_anomaly
 """
-import sys
-import os
 import argparse
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
-from src.detectors.embedding_drift import EmbeddingDriftDetector
-from src.detectors.gradient_distribution import GradientDistributionDetector
-from src.detectors.temporal_access import TemporalAccessDetector
-from src.evaluation.harness import EvalRun, DataConfig, AttackConfig
-from src.evaluation.sensitivity import sweep, format_sweep_results
-from src.evaluation.compare import compare, format_comparison
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.evaluation.harness import EvalRun, DataConfig, AttackConfig
+from embedguard.evaluation.sensitivity import sweep, format_sweep_results
+from embedguard.evaluation.compare import compare, format_comparison
 
 DETECTOR_REGISTRY = {
     "gradient_anomaly": lambda: GradientAnomalyDetector(threshold_z=3.0, min_steps=20),
@@ -142,7 +138,7 @@ def run_sweep(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="EmbdGuard evaluation suite")
+    parser = argparse.ArgumentParser(description="EmbedGuard evaluation suite")
     parser.add_argument("--detectors", nargs="+", default=["all"],
                         help="Detectors to evaluate (or 'all')")
     parser.add_argument("--sweep", type=str, default=None,

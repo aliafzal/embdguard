@@ -1,13 +1,8 @@
-"""Shared test fixtures for EmbdGuard tests."""
-import sys
-import os
+"""Shared test fixtures for EmbedGuard tests."""
 import pytest
 import torch
 
-# Add repo root to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-from src.models import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt
+from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt
 
 
 @pytest.fixture

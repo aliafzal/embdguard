@@ -4,9 +4,9 @@ Analyzes the *shape* of gradient distributions, not just magnitude. Poisoning
 attacks concentrate gradient energy in a few rows, producing high kurtosis
 (heavy-tailed) and high concentration (max/median) ratios.
 """
-from src.alerts import Alert
-from src.detectors import BaseDetector
-from src.stats import StatAccumulator
+from embedguard.alerts import Alert
+from embedguard.detectors import BaseDetector
+from embedguard.stats import StatAccumulator
 
 
 class GradientDistributionDetector(BaseDetector):

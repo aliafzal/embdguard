@@ -3,11 +3,11 @@ import pytest
 import torch
 import warnings
 
-from src.models import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
-from src.guard import EmbdGuard
-from src.defenses.gradient_clip import GradientClipDefense
-from src.defenses.row_freeze import RowFreezeDefense
-from src.defenses.interaction_filter import InteractionFilterDefense
+from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
+from embedguard.guard import EmbedGuard
+from embedguard.defenses.gradient_clip import GradientClipDefense
+from embedguard.defenses.row_freeze import RowFreezeDefense
+from embedguard.defenses.interaction_filter import InteractionFilterDefense
 
 
 def _make_model():
@@ -144,7 +144,7 @@ class TestInteractionFilterDefense:
 class TestGuardDefenseIntegration:
     def test_add_defense(self):
         model = _make_model()
-        guard = EmbdGuard(model)
+        guard = EmbedGuard(model)
         defense = RowFreezeDefense()
         guard.add_defense(defense)
         assert len(guard._defenses) == 1
@@ -152,7 +152,7 @@ class TestGuardDefenseIntegration:
 
     def test_detach_removes_defenses(self):
         model = _make_model()
-        guard = EmbdGuard(model)
+        guard = EmbedGuard(model)
         defense = GradientClipDefense()
         guard.add_defense(defense)
         guard.detach()

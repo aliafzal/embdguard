@@ -32,13 +32,13 @@
 
 **Files:** Modify `README.md`
 
-- [ ] Add this note directly under the title:
+- [x] Add this note directly under the title:
 
 > **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
 
-- [ ] Delete the "Detection results" section, including the plot, and the results table under "Evaluation framework". Leave `demo_plot.png` in the repo.
-- [ ] Verify: `grep -nE '0\.99|1\.0 +\||12\.8x|demo_plot' README.md` prints nothing.
-- [ ] Commit: `Remove detection scores that do not hold on realistic traffic`
+- [x] Delete the "Detection results" section, including the plot, and the results table under "Evaluation framework". Leave `demo_plot.png` in the repo.
+- [x] Verify: `grep -nE '0\.99|1\.0 +\||12\.8x|demo_plot' README.md` prints nothing.
+- [x] Commit: `Remove detection scores that do not hold on realistic traffic`
 
 ### Task 2: Make `dlattack_research` self-contained
 
@@ -46,7 +46,7 @@
 
 **Produces:** `dlattack_research/src/model.py` exporting, from its own code: `EmbeddingBagConfig, EmbeddingBagCollection, KeyedJaggedTensor, build_ebc, make_kjt, _build_mlp, TwoTower, TwoTowerTrainTask, make_optimizer, DLRM, DLRMTrainTask, make_dlrm_optimizer`
 
-- [ ] Write the failing test:
+- [x] Write the failing test:
 
 ```python
 def test_research_model_does_not_import_the_package():
@@ -55,9 +55,9 @@ def test_research_model_does_not_import_the_package():
     assert "sys.path" not in text
 ```
 
-- [ ] Replace the shim with the combined contents of `src/models/common.py`, `two_tower.py` and `dlrm.py`, stand-ins included. It must still run on Python 3.9 without TorchRec.
-- [ ] Verify: `cd dlattack_research && python test_model.py` ends with `model forward pass OK`, and `pytest tests/` passes.
-- [ ] Commit: `Give the DLAttack replication its own copy of the models`
+- [x] Replace the shim with the combined contents of `src/models/common.py`, `two_tower.py` and `dlrm.py`, stand-ins included. It must still run on Python 3.9 without TorchRec.
+- [x] Verify: `cd dlattack_research && python test_model.py` ends with `model forward pass OK`, and `pytest tests/` passes.
+- [x] Commit: `Give the DLAttack replication its own copy of the models`
 
 ### Task 3: Rename and package
 
@@ -69,7 +69,7 @@ def test_research_model_does_not_import_the_package():
 
 **Produces:** `from embedguard import EmbedGuard, Alert, BaseDetector, __version__`; `embedguard.examples` with the names `src.models` exported
 
-- [ ] Write the failing tests:
+- [x] Write the failing tests:
 
 ```python
 def test_public_names():
@@ -85,14 +85,14 @@ def test_log_path_creates_missing_folder(tmp_path):
     assert (tmp_path / "new" / "log.jsonl").exists()
 ```
 
-- [ ] Move files with `git mv` so history follows. Commit the move, imports and tests together so every commit passes.
-- [ ] `pyproject.toml`: name `embedguard`, version `0.1.0.dev0`, `license = "BSD-3-Clause"`, `readme`, repository URL, `requires-python = ">=3.10"`, dependencies `torch>=2.0` and `numpy>=1.20`, `[tool.setuptools.packages.find] where = ["src"]`, and `setuptools>=77` (needed for the license field). TorchRec is added in Task 7.
-- [ ] `.gitignore`: add `.venv/`, `build/`, `dist/`, `*.egg-info/`.
-- [ ] `tests/conftest.py`: remove the `sys.path` insertion. Tests run against `pip install -e ".[dev]"`.
-- [ ] `eval_movielens.py`: only `dlattack_research` uses the name `src` now, so delete the module-swapping block and keep one `sys.path` insertion for it.
-- [ ] In the four notebooks, change imports only. Do not change saved outputs.
-- [ ] Verify: `pytest tests/` passes; `python run_evaluation.py --detectors access_frequency` prints a table.
-- [ ] Commits: `Move the code into an embedguard package`, `Add the BSD-3-Clause license`, `Update notebooks to the new package name`
+- [x] Move files with `git mv` so history follows. Commit the move, imports and tests together so every commit passes.
+- [x] `pyproject.toml`: name `embedguard`, version `0.1.0.dev0`, `license = "BSD-3-Clause"`, `readme`, repository URL, `requires-python = ">=3.10"`, dependencies `torch>=2.0` and `numpy>=1.20`, `[tool.setuptools.packages.find] where = ["src"]`, and `setuptools>=77` (needed for the license field). TorchRec is added in Task 7.
+- [x] `.gitignore`: add `.venv/`, `build/`, `dist/`, `*.egg-info/`.
+- [x] `tests/conftest.py`: remove the `sys.path` insertion. Tests run against `pip install -e ".[dev]"`.
+- [x] `eval_movielens.py`: only `dlattack_research` uses the name `src` now, so delete the module-swapping block and keep one `sys.path` insertion for it.
+- [x] In the four notebooks, change imports only. Do not change saved outputs.
+- [x] Verify: `pytest tests/` passes; `python run_evaluation.py --detectors access_frequency` prints a table.
+- [x] Commits: `Move the code into an embedguard package`, `Add the BSD-3-Clause license`, `Update notebooks to the new package name`
 
 ### Task 4: Separate unproven parts
 

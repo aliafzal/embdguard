@@ -3,7 +3,7 @@
 Runs multiple detector configurations on the same attack scenario and
 produces a side-by-side comparison of detection quality.
 """
-from src.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
+from embedguard.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
 
 
 def compare(

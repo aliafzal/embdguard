@@ -7,9 +7,9 @@ similarity (same target item appears every batch) and bursty repetition.
 import collections
 import numpy as np
 
-from src.alerts import Alert
-from src.detectors import BaseDetector
-from src.stats import StatAccumulator
+from embedguard.alerts import Alert
+from embedguard.detectors import BaseDetector
+from embedguard.stats import StatAccumulator
 
 
 class TemporalAccessDetector(BaseDetector):
