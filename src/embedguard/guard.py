@@ -1,6 +1,7 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
 import torch.nn as nn
 
+from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
 from embedguard.stats import StatAccumulator
 from embedguard.log import JSONLLogger
@@ -20,6 +21,35 @@ def _find_ebcs(model: nn.Module) -> dict:
         elif hasattr(module, "embedding_bags") and isinstance(module.embedding_bags, nn.ModuleDict):
             ebcs[name] = module
     return ebcs
+
+
+def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[str]]:
+    """Map each collection to its tables to watch, refusing any that cannot be observed.
+
+    Hooks only see lookups that run through an nn.EmbeddingBag. A sharded
+    collection holds bare placeholders instead, whose forward never runs.
+    """
+    selected = {}
+    unobservable = []
+    for ebc_name, ebc in ebcs.items():
+        names = [n for n in ebc.embedding_bags if not table_names or n in table_names]
+        unobservable += [
+            n for n in names if not isinstance(ebc.embedding_bags[n], nn.EmbeddingBag)
+        ]
+        if names:
+            selected[ebc_name] = names
+
+    found = {n for names in selected.values() for n in names}
+    missing = [n for n in table_names or [] if n not in found]
+    if missing:
+        raise ValueError(f"No embedding table named {', '.join(missing)} in the model.")
+    if unobservable:
+        raise UnobservableTableError(
+            f"Cannot observe embedding tables: {', '.join(unobservable)}. "
+            "They are not nn.EmbeddingBag modules, which usually means the model is "
+            "sharded, and sharded models are not supported yet."
+        )
+    return selected
 
 
 class EmbedGuard:
@@ -56,7 +86,6 @@ class EmbedGuard:
         self._detectors = []
         self._defenses = []
         self._table_stats: dict[str, StatAccumulator] = {}
-        self._logger = JSONLLogger(log_path) if log_path else None
 
         # Find EBCs and attach hooks
         self._hooks_list: list[EBCHooks] = []
@@ -67,11 +96,15 @@ class EmbedGuard:
                 "EmbedGuard requires a model with TorchRec EBC modules."
             )
 
-        for ebc_name, ebc in ebcs.items():
-            hooks = EBCHooks(ebc, table_names=table_names)
+        # Check everything before attaching, so a refused model is left untouched
+        selected = _select_tables(ebcs, table_names)
+        self._logger = JSONLLogger(log_path) if log_path else None
+
+        for ebc_name, names in selected.items():
+            hooks = EBCHooks(ebcs[ebc_name], table_names=names)
             hooks.attach()
             self._hooks_list.append(hooks)
-            for tname in hooks._table_names:
+            for tname in names:
                 self._table_stats[tname] = StatAccumulator(window_size)
 
     def add_detector(self, detector) -> "EmbedGuard":
