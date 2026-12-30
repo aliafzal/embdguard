@@ -126,7 +126,7 @@ class EmbedGuard:
         # Activate defenses for flagged rows
         if alerts and self._defenses:
             for alert in alerts:
-                row_id = alert.details.get("row_id") or alert.details.get("hottest_row")
+                row_id = alert.details.get("row_id", alert.details.get("hottest_row"))
                 if row_id is not None:
                     for defense in self._defenses:
                         defense.activate(alert.table, [int(row_id)])
