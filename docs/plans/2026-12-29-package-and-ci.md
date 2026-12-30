@@ -32,13 +32,13 @@
 
 **Files:** Modify `README.md`
 
-- [ ] Add this note directly under the title:
+- [x] Add this note directly under the title:
 
 > **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
 
-- [ ] Delete the "Detection results" section, including the plot, and the results table under "Evaluation framework". Leave `demo_plot.png` in the repo.
-- [ ] Verify: `grep -nE '0\.99|1\.0 +\||12\.8x|demo_plot' README.md` prints nothing.
-- [ ] Commit: `Remove detection scores that do not hold on realistic traffic`
+- [x] Delete the "Detection results" section, including the plot, and the results table under "Evaluation framework". Leave `demo_plot.png` in the repo.
+- [x] Verify: `grep -nE '0\.99|1\.0 +\||12\.8x|demo_plot' README.md` prints nothing.
+- [x] Commit: `Remove detection scores that do not hold on realistic traffic`
 
 ### Task 2: Make `dlattack_research` self-contained
 

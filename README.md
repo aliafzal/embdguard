@@ -1,5 +1,7 @@
 # EmbdGuard
 
+> **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
+
 Real-time embedding-level poisoning detection and defense for TorchRec recommender systems. Attaches PyTorch hooks to `EmbeddingBagCollection` modules, captures per-step gradient and access statistics, runs pluggable anomaly detectors, and activates defenses during training.
 
 ## Setup
@@ -58,44 +60,12 @@ guard.detach()
 
 All defenses auto-expire after a configurable duration and integrate with EmbdGuard via `guard.add_defense()`.
 
-## Detection results
-
-`demo.py` trains a Two-Tower model on clean data for 25 steps, then injects poisoned batches where fake users all interact with a target item. EmbdGuard catches the attack with multiple detectors:
-
-```
-── Phase 1: Clean training (25 steps) ──
-  Step 1: loss=1.8463 — no alerts
-  Step 11: loss=0.8115 — no alerts
-  Step 21: loss=0.7112 — no alerts
-
-── Phase 2: Poisoned training targeting item 42 ──
-  [Step 29] WARNING: Row 42 in top-5 accessed for 4/5 consecutive steps (burst=0.80)
-  [Step 33] WARNING: Row 42 accessed 5.5x above mean (count=11, mean=2.0)
-  [Step 40] WARNING: Row 42 accessed 8.6x above mean (count=18, mean=2.1)
-  [Step 48] WARNING: Row 42 drifted 3.0σ from reference (L2=6.27, mean=2.48)
-  [Step 50] WARNING: Row 42 accessed 12.8x above mean (count=28, mean=2.2)
-```
-
-The `TemporalAccessDetector` fires first at step 29 (4 steps into poisoning), followed by `AccessFrequencyDetector` at step 33 and `EmbeddingDriftDetector` at step 48.
-
-![Training loss and detection timeline](demo_plot.png)
-
-**Top**: training loss drops sharply once poisoned data is injected (step 26) — the model overfits to the fake interactions. **Bottom**: each red bar is an alert from the `AccessFrequencyDetector`. The concentration ratio starts at 5.5x and climbs to 12.8x, well above the 5.0x threshold (orange dashed line).
-
 ## Evaluation framework
 
 Compare detector performance on synthetic attack scenarios:
 
 ```bash
 python run_evaluation.py --detectors all
-```
-
-```
-config       | precision | recall | f1     | detection_latency | true_positives | false_positives
-access_freq  | 1.0       | 1.0    | 1.0    | 7                 | 18             | 0
-emb_drift    | 1.0       | 1.0    | 1.0    | 14                | 74             | 0
-temporal     | 0.9583    | 1.0    | 0.9787 | 2                 | 23             | 1
-all_combined | 0.9914    | 1.0    | 0.9957 | 2                 | 115            | 1
 ```
 
 Run parameter sweeps:
