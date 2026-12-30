@@ -43,6 +43,7 @@ def test_unvalidated_parts_live_in_experimental():
         assert not importlib.util.find_spec(f"embedguard.detectors.{name}")
     for name in ("gradient_clip", "row_freeze", "interaction_filter"):
         assert importlib.util.find_spec(f"embedguard.experimental.defenses.{name}")
+        assert not (ROOT / f"src/embedguard/defenses/{name}.py").exists()
 
 
 def test_supported_code_does_not_import_experimental():
