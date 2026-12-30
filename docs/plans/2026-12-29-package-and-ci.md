@@ -98,7 +98,7 @@ def test_log_path_creates_missing_folder(tmp_path):
 
 **Files:** Move detectors `gradient_anomaly.py`, `gradient_distribution.py`, `tia.py` to `src/embedguard/experimental/detectors/`, and all of `defenses/` to `src/embedguard/experimental/defenses/`; Modify `guard.py`; Test `tests/test_defenses.py`
 
-- [ ] Write the failing test. `FlagRow(n)` is a test detector whose alert has `details={"row_id": n}` for table `t_item_id`:
+- [x] Write the failing test. `FlagRow(n)` is a test detector whose alert has `details={"row_id": n}` for table `t_item_id`:
 
 ```python
 def test_row_zero_is_defended(small_model, sample_kjt, sample_labels):
@@ -110,10 +110,10 @@ def test_row_zero_is_defended(small_model, sample_kjt, sample_labels):
     assert defense.active_rows["t_item_id"] == [0]
 ```
 
-- [ ] In `guard.py`, pick `row_id` when the key is present, otherwise `hottest_row`.
-- [ ] `embedguard/experimental/__init__.py` docstring: `Not validated. These may change or be removed in any release.`
-- [ ] Verify: `pytest tests/` passes.
-- [ ] Commits: `Fix defenses skipping row 0`, `Move unvalidated detectors and defenses to experimental`
+- [x] In `guard.py`, pick `row_id` when the key is present, otherwise `hottest_row`.
+- [x] `embedguard/experimental/__init__.py` docstring: `Not validated. These may change or be removed in any release.`
+- [x] Verify: `pytest tests/` passes.
+- [x] Commits: `Fix defenses skipping row 0`, `Move unvalidated detectors and defenses to experimental`
 
 ### Task 5: Refuse models the guard cannot observe
 

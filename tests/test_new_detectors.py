@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from embedguard.stats import StatAccumulator
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
 
 

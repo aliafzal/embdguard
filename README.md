@@ -16,11 +16,11 @@ pip install -e ".[dev]"
 
 ```python
 from embedguard import EmbedGuard
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
-from embedguard.defenses.row_freeze import RowFreezeDefense
+from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
 
 guard = EmbedGuard(model, log_path="embdguard_log.jsonl")
 guard.add_detector(GradientAnomalyDetector(threshold_z=3.0, min_steps=20))
@@ -43,16 +43,23 @@ guard.detach()
 
 ## Detectors
 
+Each is in its own module under `embedguard.detectors`, as in the example above.
+
 | Detector | Signal | What it catches |
 |----------|--------|-----------------|
-| `GradientAnomalyDetector` | Z-score of gradient norm | Sudden gradient spikes from poisoned batches |
 | `AccessFrequencyDetector` | Max/mean access count ratio | One item accessed disproportionately often |
 | `EmbeddingDriftDetector` | Per-row L2 drift from reference | Slow-and-steady weight shifts on target items |
-| `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
 | `TemporalAccessDetector` | Jaccard overlap + burst score | Same item appearing in top-K every step |
-| `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
 
-## Defenses
+## Experimental
+
+`embedguard.experimental` holds parts that are not validated. They may change or be removed in any release.
+
+| Detector | Signal | What it looks for |
+|----------|--------|-------------------|
+| `GradientAnomalyDetector` | Z-score of gradient norm | Sudden gradient spikes from poisoned batches |
+| `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
+| `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
 
 | Defense | Mechanism | Use case |
 |---------|-----------|----------|
@@ -111,17 +118,19 @@ src/embedguard/
   log.py                  JSONL structured logger
   detectors/
     __init__.py            BaseDetector ABC
-    gradient_anomaly.py    Z-score gradient spike detection
     access_frequency.py    Access concentration detection
     embedding_drift.py     Weight drift from reference snapshot
-    gradient_distribution.py  Gradient shape analysis (kurtosis + concentration)
     temporal_access.py     Temporal access patterns (Jaccard + burst)
-    tia.py                 Target Item Analysis detection
-  defenses/
-    __init__.py            BaseDefense ABC
-    gradient_clip.py       Per-row gradient clipping
-    row_freeze.py          Zero gradients on flagged rows
-    interaction_filter.py  Batch-level item filtering
+  experimental/            Not validated, may change or be removed
+    detectors/
+      gradient_anomaly.py       Z-score gradient spike detection
+      gradient_distribution.py  Gradient shape analysis (kurtosis + concentration)
+      tia.py                    Target Item Analysis detection
+    defenses/
+      __init__.py               BaseDefense ABC
+      gradient_clip.py          Per-row gradient clipping
+      row_freeze.py             Zero gradients on flagged rows
+      interaction_filter.py     Batch-level item filtering
   evaluation/
     __init__.py
     harness.py             EvalRun + EvalResult metrics

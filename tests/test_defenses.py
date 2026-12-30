@@ -3,17 +3,40 @@ import pytest
 import torch
 import warnings
 
+from embedguard.alerts import Alert
+from embedguard.detectors import BaseDetector
 from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 from embedguard.guard import EmbedGuard
-from embedguard.defenses.gradient_clip import GradientClipDefense
-from embedguard.defenses.row_freeze import RowFreezeDefense
-from embedguard.defenses.interaction_filter import InteractionFilterDefense
+from embedguard.experimental.defenses.gradient_clip import GradientClipDefense
+from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
+from embedguard.experimental.defenses.interaction_filter import InteractionFilterDefense
 
 
 def _make_model():
     ebc = build_ebc(50, 100, 16, device=torch.device("cpu"))
     tt = TwoTower(ebc, layer_sizes=[32, 16], device=torch.device("cpu"))
     return TwoTowerTrainTask(tt)
+
+
+class FlagRow(BaseDetector):
+    """Alerts on one fixed row of t_item_id at every step."""
+
+    name = "flag_row"
+
+    def __init__(self, row, key="row_id"):
+        self._details = {key: row}
+
+    def check(self, step, table_stats, model):
+        return [Alert(step=step, detector=self.name, severity="warning", table="t_item_id",
+                      message="test", details=dict(self._details))]
+
+
+def train_one_step(model, kjt, labels):
+    optimizer = make_optimizer(model)
+    loss, _ = model(kjt, labels)
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
 
 
 class TestGradientClipDefense:
@@ -157,3 +180,25 @@ class TestGuardDefenseIntegration:
         guard.add_defense(defense)
         guard.detach()
         assert len(guard._defenses) == 0
+
+
+@pytest.mark.parametrize("key", ["row_id", "hottest_row"])
+@pytest.mark.parametrize("row", [0, 7])
+def test_flagged_row_is_defended(small_model, sample_kjt, sample_labels, key, row):
+    guard = EmbedGuard(small_model).add_detector(FlagRow(row, key))
+    defense = RowFreezeDefense()
+    guard.add_defense(defense)
+    train_one_step(small_model, sample_kjt, sample_labels)
+    guard.step()
+    assert defense.active_rows["t_item_id"] == [row]
+
+
+def test_row_zero_is_not_replaced_by_the_hottest_row(small_model, sample_kjt, sample_labels):
+    detector = FlagRow(0)
+    detector._details["hottest_row"] = 9
+    guard = EmbedGuard(small_model).add_detector(detector)
+    defense = RowFreezeDefense()
+    guard.add_defense(defense)
+    train_one_step(small_model, sample_kjt, sample_labels)
+    guard.step()
+    assert defense.active_rows["t_item_id"] == [0]

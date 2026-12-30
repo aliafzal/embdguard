@@ -33,3 +33,21 @@ def test_no_old_imports_remain():
 def test_log_path_creates_missing_folder(tmp_path):
     JSONLLogger(str(tmp_path / "new" / "log.jsonl")).close()
     assert (tmp_path / "new" / "log.jsonl").exists()
+
+
+def test_unvalidated_parts_live_in_experimental():
+    import importlib.util
+
+    for name in ("gradient_anomaly", "gradient_distribution", "tia"):
+        assert importlib.util.find_spec(f"embedguard.experimental.detectors.{name}")
+        assert not importlib.util.find_spec(f"embedguard.detectors.{name}")
+    for name in ("gradient_clip", "row_freeze", "interaction_filter"):
+        assert importlib.util.find_spec(f"embedguard.experimental.defenses.{name}")
+        assert not (ROOT / f"src/embedguard/defenses/{name}.py").exists()
+
+
+def test_supported_code_does_not_import_experimental():
+    package = ROOT / "src/embedguard"
+    for path in package.rglob("*.py"):
+        if "experimental" not in path.relative_to(package).parts:
+            assert not re.search(r"^\s*(from|import) .*\bexperimental\b", path.read_text(), re.M), path

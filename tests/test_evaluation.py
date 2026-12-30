@@ -4,7 +4,7 @@ from embedguard.evaluation.harness import EvalRun, EvalResult, DataConfig, Attac
 from embedguard.evaluation.sensitivity import sweep, format_sweep_results
 from embedguard.evaluation.compare import compare, format_comparison
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 
 
 class TestEvalResult:

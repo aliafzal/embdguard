@@ -5,7 +5,7 @@ import tempfile
 import torch
 import pytest
 from embedguard.guard import EmbedGuard
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 
 

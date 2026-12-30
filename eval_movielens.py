@@ -14,10 +14,10 @@ DLATTACK_DIR = os.path.join(REPO_ROOT, "dlattack_research")
 
 from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 from embedguard.guard import EmbedGuard
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
 
 # The DLAttack replication's modules import each other as `src.*`

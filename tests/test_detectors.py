@@ -1,7 +1,7 @@
 """Tests for anomaly detectors."""
 import pytest
 from embedguard.stats import StatAccumulator
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 
 

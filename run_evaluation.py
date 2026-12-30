@@ -10,10 +10,10 @@ Usage:
 """
 import argparse
 
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
 from embedguard.evaluation.harness import EvalRun, DataConfig, AttackConfig
 from embedguard.evaluation.sensitivity import sweep, format_sweep_results
