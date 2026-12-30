@@ -14,7 +14,7 @@ The package is separate from TorchRec and depends on it. Users add this package 
 2. The guard works on both a plain `EmbeddingBagCollection` and a `ShardedEmbeddingBagCollection`.
 3. When the guard cannot observe a table, it raises an error that names the table. It never reports "no alerts" for something it is not watching.
 4. A benchmark that a sceptical reader would accept, with every README number reproduced by one command.
-5. At least one detector that beats a simple popularity baseline on that benchmark, by the rule fixed under Benchmark.
+5. At least one detector that beats two simple baselines and reaches a useful recall at a realistic number of alerts, by the rule fixed under Benchmark.
 6. A first release on PyPI under BSD-3-Clause.
 
 ## Non-goals for this stretch
@@ -74,20 +74,22 @@ One small interface, `TableObserver`, yields one record per lookup: the table, t
 - **Evaluation passes** are ignored: a lookup whose output does not require a gradient is not recorded.
 - **Weights:** drift needs a separate `read_rows(table, local_ids)` for candidate rows only. It is refused on cached or key-value kernels, where weights on the host can be stale.
 - **Across ranks:** every `sync_interval` steps, ranks combine only their top candidate rows and summary totals, never full tables, over their own process group. The exchange includes an error flag, so a failure on one rank raises on all of them instead of leaving the others waiting.
+- **Batch view:** an optional observer reads the batch before sharding and keeps user-item pairs. Per-table row IDs lose that pairing, and in a review simulation the number of distinct users reaching an item was the strongest signal.
 - **Cost:** counting stays on the device with fixed-shape operations. No `unique()`, `.item()` or `.cpu()` on every step. Results are copied without blocking at `sync_interval`, so an alert may arrive a few steps late and carries the step it refers to.
 
 ### Detectors
 
-Each detector must name rows, not just say that something is wrong. They score a row against its own history, since popular items are always popular.
+Each detector must name rows, not just say that something is wrong. They score a row against its own history, since popular items are always popular. They work over windows of lookups or time, not single steps: at batch size 4,096, a 1% attack reaches its target about once in 15 steps.
 
-1. Popularity baseline: the most accessed rows. This is what the others must beat.
-2. Access surge: a row's recent share of lookups against its own long-run share.
-3. Temporal access: redesigned to use real lookup counts, looking for rows that stay unusually busy across consecutive steps.
-4. Drift: movement of rows looked up in this step, compared with rows of similar popularity. It no longer copies and scans the whole table.
+1. Baseline A, popularity: the most accessed rows.
+2. Baseline B, surge: a row's lookups in the window against what its own history predicts (Poisson).
+3. Distinct users: how many different users reached an item in the window, against its history. Needs the batch view.
+4. Sustained surge: rows that stay above their own history across consecutive windows. Replaces the temporal access detector.
+5. Drift: movement of candidate rows, compared with rows of similar popularity.
+
+Surge and drift detection are known methods. We cite earlier work and claim no novelty for them. What is new here is running them inside sharded TorchRec training.
 
 `GradientAnomalyDetector`, `GradientDistributionDetector` and `TIADetector` move to `embedguard.experimental` until they pass the benchmark.
-
-A row with no history, such as a new user, is compared with other new rows rather than with itself.
 
 Per-row counters use bounded memory (a fixed-size sketch plus a top-candidates list), so cost does not grow with table size.
 
@@ -97,17 +99,20 @@ Defenses are not part of 0.1.0's supported features. `RowFreezeDefense` and `Gra
 
 ### Benchmark
 
-- **Data:** synthetic Zipf traffic for tests. Yambda-50M for published results (10,000 users, 934,057 items, 46 million listens, Apache 2.0, with user and item IDs). A time-ordered subset is acceptable if it is documented.
-- **Not Criteo.** It documents no user or item IDs, so fake users cannot be expressed. It may serve later for scale and overhead.
-- **Attacks:** Yambda has listens, not ratings, so attacks differ only in how fake users pick the filler items they hide behind. Random: any item, equally. Popularity: in proportion to real popularity. Bandwagon: only the most popular items. Copied profile: a real user's history plus the target.
-- **Attack size:** fake users at 0.5%, 1%, 3% and 5% of real users. Each interacts with the target once and has the median real user's activity for the period. Injection is spread evenly over the attack period.
-- **Targets:** at least 20 per setting, drawn at random from across the ID range and from rare, medium and popular items. A single fixed target hid the temporal detector's fault.
+**Threat model.** The attacker wants one item recommended to more people. They control fake accounts and what those accounts do, know public item popularity, and cannot see the model or its training data. Attacks optimised against a model are out of scope, and results must say so.
+
+- **Data:** synthetic Zipf traffic for tests, Yambda-50M for published results (10,000 users, 934,057 items, 46 million listens, Apache 2.0). Not Criteo: it documents no user or item IDs, so fake users cannot be expressed. It may serve later for scale and overhead.
+- **Training:** one pass in time order, without shuffling, because shuffling destroys the signal. The published configuration states model, batch size and negative sampling. Lookups caused by negative samples are reported separately if the pipeline can tell them apart.
+- **Attack factors:** fake users at 0.5%, 1%, 3% and 5% of real users; duration 1, 7 and 30 days; about 30 filler items, and separately as many as the median real user. Fake accounts copy the activity level and timing of real new users.
+- **Fillers:** random; in proportion to popularity; bandwagon, from a fixed pool of 500 popular items; copied from a real user's history.
+- **Attack success is always measured:** HR@10 and HR@100 of the target with and without the attack. Settings where the attack gives no lift are labelled ineffective and left out of the headline, because detecting a harmless attack proves little.
+- **Targets:** at least 100 each of rare, medium, popular and brand-new items, drawn at random. Separate targets are used for tuning. A single fixed target hid the temporal detector's fault.
+- **Headline measure:** recall when the detector may flag 1, 10 or 100 items per million lookups, plus the target's rank among all flagged items. F1 is reported but is not the headline: with one target among 934,057 items, it can favour a useless detector.
+- **What counts:** a target is credited only if the matching clean run does not flag it. Filler items that surge are reported separately, as neither right nor wrong. False alarms are split into new and existing items, because natural surges are the main source of them.
+- **User table:** reported separately, with "first seen in this window" as its baseline. That simple rule already scores well here, because few real users are new.
+- **Statistics:** the target is the independent unit. Bootstrap over targets, paired across detectors, with several test windows. Widen intervals for the number of detectors compared (98.3% for three). Model seeds matter only for detectors that read weights. Thresholds are chosen on an earlier period than the one reported.
+- **Passing, fixed in advance:** with 3% fake users over 7 days, on rare and medium targets, a detector finds at least 50% of targets at 10 flagged items per million lookups, and beats both baselines with the interval of the difference above zero.
 - **Attack code is written here from the papers.** RecAD and SDLib are GPL-3.0, and ARLib has no license, so none of their code can be copied into a BSD-3 package.
-- **Scoring is per row, and each row counts once per run.** In the item table, a target row flagged after injection starts is a true positive, and any other flagged row is a false positive. The user table is scored separately, where fake users' rows are the true positives. The item table is the headline. Report precision, recall, F1, steps to detection, and false alarms per 1,000 clean steps.
-- **Every result includes a no-attack control,** at least five seeds, and the spread.
-- **No tuning on the test:** thresholds are chosen on one time period and reported on a later one.
-- **Beating the baseline, fixed in advance:** the baseline flags its N most accessed rows, with N chosen on the tuning period. A detector beats it if its item-table F1 is higher at 1% and at 3% fake users, averaged over the four attacks, and the 95% bootstrap interval of the paired difference is above zero at both.
-- **If a setting is undetectable, say so.** At 0.5% there are about 50 fake users among 46 million listens, and that may be too few.
 - Release the script that produces poisoned data and labels, not a copy of the dataset.
 
 ### Testing
@@ -130,7 +135,7 @@ TorchRec 1.10.0 joins the matrix once a matching `fbgemm-gpu` is published. As o
 2. Real TorchRec in CI, unsharded, with the stand-ins removed
 3. Sharded observer, with the row-numbering test first
 4. Benchmark harness and scoring, then attacks, then Yambda loader
-5. Detectors, measured against the baseline
+5. Detectors, measured against both baselines
 6. README rewritten from measured results, two-GPU check, then release 0.1.0
 
 Until step 6, the README carries a short note that its detection scores are being replaced and should not be relied on.
@@ -139,7 +144,7 @@ Until step 6, the README carries a short note that its detection scores are bein
 
 - A new user on Linux installs from PyPI and runs the README example on a sharded model.
 - One command reproduces every number in the README.
-- If no detector beats the popularity baseline, the release says so and ships as an observation and benchmark tool.
+- If no detector passes, the release says so and ships as an observation and benchmark tool.
 
 ## Left to the builder
 
