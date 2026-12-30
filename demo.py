@@ -15,11 +15,11 @@ import numpy as np
 from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 
 from embedguard.guard import EmbedGuard
-from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
-from embedguard.defenses.row_freeze import RowFreezeDefense
+from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
 
 device = torch.device("cpu")
 LOG_PATH = os.path.join(REPO_ROOT, "demo_log.jsonl")

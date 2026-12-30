@@ -76,7 +76,7 @@ class EvalRun:
     Usage::
 
         run = EvalRun(
-            detectors=[GradientAnomalyDetector(), AccessFrequencyDetector()],
+            detectors=[AccessFrequencyDetector()],
             data_config=DataConfig(),
             attack_config=AttackConfig(),
         )

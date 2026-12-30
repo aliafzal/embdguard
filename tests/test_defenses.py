@@ -7,9 +7,9 @@ from embedguard.alerts import Alert
 from embedguard.detectors import BaseDetector
 from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 from embedguard.guard import EmbedGuard
-from embedguard.defenses.gradient_clip import GradientClipDefense
-from embedguard.defenses.row_freeze import RowFreezeDefense
-from embedguard.defenses.interaction_filter import InteractionFilterDefense
+from embedguard.experimental.defenses.gradient_clip import GradientClipDefense
+from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
+from embedguard.experimental.defenses.interaction_filter import InteractionFilterDefense
 
 
 def _make_model():

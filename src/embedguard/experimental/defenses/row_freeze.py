@@ -1,20 +1,19 @@
-"""Gradient clipping defense for flagged embedding rows.
+"""Row freeze defense for flagged embedding rows.
 
-Clips per-row gradients to a maximum norm for rows identified as suspicious.
-This reduces the attacker's ability to shift target embeddings without
-blocking legitimate updates entirely.
+Zeros gradients on flagged rows, completely preventing weight updates.
+More aggressive than gradient clipping — use when high confidence that
+the row is under attack.
 """
 import torch
 import torch.nn as nn
 
-from embedguard.defenses import BaseDefense
+from embedguard.experimental.defenses import BaseDefense
 
 
-class GradientClipDefense(BaseDefense):
-    """Clips gradients on flagged embedding rows."""
+class RowFreezeDefense(BaseDefense):
+    """Freezes (zero gradient) flagged embedding rows."""
 
-    def __init__(self, max_norm: float = 0.01):
-        self._max_norm = max_norm
+    def __init__(self):
         # {table_name: {row_id: remaining_steps}}
         self._flagged: dict[str, dict[int, int]] = {}
         self._hooks: list = []
@@ -22,7 +21,7 @@ class GradientClipDefense(BaseDefense):
 
     @property
     def name(self) -> str:
-        return "gradient_clip"
+        return "row_freeze"
 
     @property
     def active_rows(self) -> dict[str, list[int]]:
@@ -57,9 +56,7 @@ class GradientClipDefense(BaseDefense):
             grad = grad.clone()
             for row_id in self._flagged[table_name]:
                 if row_id < grad.shape[0]:
-                    row_norm = grad[row_id].norm()
-                    if row_norm > self._max_norm:
-                        grad[row_id] = grad[row_id] * (self._max_norm / row_norm)
+                    grad[row_id] = 0.0
             return grad
         return hook
 

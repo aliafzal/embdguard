@@ -28,7 +28,7 @@ class EmbedGuard:
     Usage::
 
         guard = EmbedGuard(model)
-        guard.add_detector(GradientAnomalyDetector())
+        guard.add_detector(AccessFrequencyDetector())
 
         for batch in dataloader:
             loss = model(batch)

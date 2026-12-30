@@ -6,7 +6,7 @@ prevents the poisoned data from influencing the model at all.
 """
 import torch
 
-from embedguard.defenses import BaseDefense
+from embedguard.experimental.defenses import BaseDefense
 
 
 class InteractionFilterDefense(BaseDefense):
