@@ -58,3 +58,24 @@ def test_refused_model_is_left_untouched(tmp_path):
         EmbedGuard(model, log_path=str(log_path))
     assert hook_count(model) == 0
     assert not log_path.exists()
+
+
+def test_duplicate_table_names_are_refused():
+    model = nn.ModuleList([build_ebc(5, 5, 4), build_ebc(5, 5, 4)])
+    with pytest.raises(ValueError, match="t_user_id"):
+        EmbedGuard(model)
+    assert hook_count(model) == 0
+
+
+def test_duplicate_name_is_allowed_when_not_selected():
+    extra = build_ebc(5, 5, 4)
+    extra.embedding_bags["t_extra"] = nn.EmbeddingBag(5, 4)
+    model = nn.ModuleList([build_ebc(5, 5, 4), extra])
+    with EmbedGuard(model, table_names=["t_extra"]) as guard:
+        assert list(guard.summary()) == ["t_extra"]
+
+
+def test_one_collection_used_in_two_places_is_not_a_duplicate():
+    ebc = build_ebc(5, 5, 4)
+    with EmbedGuard(nn.ModuleList([ebc, ebc])) as guard:
+        assert set(guard.summary()) == {"t_user_id", "t_item_id"}

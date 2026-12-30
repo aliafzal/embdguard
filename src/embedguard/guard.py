@@ -1,4 +1,6 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
+from collections import Counter
+
 import torch.nn as nn
 
 from embedguard.errors import UnobservableTableError
@@ -48,6 +50,14 @@ def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[
             f"Cannot observe embedding tables: {', '.join(unobservable)}. "
             "They are not nn.EmbeddingBag modules, which usually means the model is "
             "sharded, and sharded models are not supported yet."
+        )
+
+    counts = Counter(n for names in selected.values() for n in names)
+    duplicates = [n for n, count in counts.items() if count > 1]
+    if duplicates:
+        raise ValueError(
+            f"More than one collection has a table named {', '.join(duplicates)}. "
+            "Their statistics would be mixed, so give each table its own name."
         )
     return selected
 
