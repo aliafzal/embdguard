@@ -46,7 +46,7 @@
 
 **Produces:** `dlattack_research/src/model.py` exporting, from its own code: `EmbeddingBagConfig, EmbeddingBagCollection, KeyedJaggedTensor, build_ebc, make_kjt, _build_mlp, TwoTower, TwoTowerTrainTask, make_optimizer, DLRM, DLRMTrainTask, make_dlrm_optimizer`
 
-- [ ] Write the failing test:
+- [x] Write the failing test:
 
 ```python
 def test_research_model_does_not_import_the_package():
@@ -55,9 +55,9 @@ def test_research_model_does_not_import_the_package():
     assert "sys.path" not in text
 ```
 
-- [ ] Replace the shim with the combined contents of `src/models/common.py`, `two_tower.py` and `dlrm.py`, stand-ins included. It must still run on Python 3.9 without TorchRec.
-- [ ] Verify: `cd dlattack_research && python test_model.py` ends with `model forward pass OK`, and `pytest tests/` passes.
-- [ ] Commit: `Give the DLAttack replication its own copy of the models`
+- [x] Replace the shim with the combined contents of `src/models/common.py`, `two_tower.py` and `dlrm.py`, stand-ins included. It must still run on Python 3.9 without TorchRec.
+- [x] Verify: `cd dlattack_research && python test_model.py` ends with `model forward pass OK`, and `pytest tests/` passes.
+- [x] Commit: `Give the DLAttack replication its own copy of the models`
 
 ### Task 3: Rename and package
 
