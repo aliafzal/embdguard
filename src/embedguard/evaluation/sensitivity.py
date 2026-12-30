@@ -3,7 +3,7 @@
 Runs EvalRun across a grid of detector parameters and collects metrics.
 """
 import itertools
-from src.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
+from embedguard.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
 
 
 def sweep(

@@ -5,9 +5,9 @@ the training pipeline. DLAttack concentrates fake user interactions on
 target + filler items, producing unusually large gradients on those
 embedding rows.
 """
-from src.alerts import Alert
-from src.detectors import BaseDetector
-from src.stats import StatAccumulator
+from embedguard.alerts import Alert
+from embedguard.detectors import BaseDetector
+from embedguard.stats import StatAccumulator
 
 
 class GradientAnomalyDetector(BaseDetector):

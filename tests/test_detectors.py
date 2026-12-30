@@ -1,8 +1,8 @@
 """Tests for anomaly detectors."""
 import pytest
-from src.stats import StatAccumulator
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.stats import StatAccumulator
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
 
 
 class TestGradientAnomalyDetector:

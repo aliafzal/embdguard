@@ -1,4 +1,4 @@
-# EmbdGuard
+# EmbedGuard
 
 > **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
 
@@ -7,20 +7,22 @@ Real-time embedding-level poisoning detection and defense for TorchRec recommend
 ## Setup
 
 ```bash
-pip install torch torchrec numpy pandas scikit-learn pytest
+git clone https://github.com/aliafzal/embdguard.git
+cd embdguard
+pip install -e ".[dev]"
 ```
 
 ## Usage
 
 ```python
-from src.guard import EmbdGuard
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
-from src.detectors.embedding_drift import EmbeddingDriftDetector
-from src.detectors.temporal_access import TemporalAccessDetector
-from src.defenses.row_freeze import RowFreezeDefense
+from embedguard import EmbedGuard
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.defenses.row_freeze import RowFreezeDefense
 
-guard = EmbdGuard(model, log_path="embdguard_log.jsonl")
+guard = EmbedGuard(model, log_path="embdguard_log.jsonl")
 guard.add_detector(GradientAnomalyDetector(threshold_z=3.0, min_steps=20))
 guard.add_detector(AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10))
 guard.add_detector(EmbeddingDriftDetector(drift_threshold_z=3.0, min_steps=10))
@@ -58,7 +60,7 @@ guard.detach()
 | `RowFreezeDefense` | Zeros gradients on flagged rows | Completely block suspicious weight updates |
 | `InteractionFilterDefense` | Removes flagged items from batch | Prevent poisoned data from reaching the model |
 
-All defenses auto-expire after a configurable duration and integrate with EmbdGuard via `guard.add_defense()`.
+All defenses auto-expire after a configurable duration and integrate with EmbedGuard via `guard.add_defense()`.
 
 ## Evaluation framework
 
@@ -76,7 +78,7 @@ python run_evaluation.py --sweep access_frequency
 
 ## Logging
 
-With `log_path` set, EmbdGuard writes JSONL — one line per event:
+With `log_path` set, EmbedGuard writes JSONL — one line per event:
 
 ```jsonl
 {"type": "stats", "step": 1, "table": "t_user_id", "data": {"n_accessed": 116.0, "grad_norm": 0.0887, "grad_max": 0.0091}}
@@ -86,7 +88,7 @@ With `log_path` set, EmbdGuard writes JSONL — one line per event:
 ## Tests
 
 ```bash
-pytest tests/ -v  # 67 tests
+pytest tests/
 ```
 
 ## DLAttack pipeline
@@ -101,8 +103,8 @@ python main.py --phase all --epochs 30 --rounds 5
 ## Project structure
 
 ```
-src/
-  guard.py                EmbdGuard orchestrator + defense integration
+src/embedguard/
+  guard.py                EmbedGuard orchestrator + defense integration
   hooks.py                EBC hook attachment (gradients + access stats)
   stats.py                StatAccumulator ring buffer
   alerts.py               Alert dataclass
@@ -125,6 +127,7 @@ src/
     harness.py             EvalRun + EvalResult metrics
     sensitivity.py         Parameter sweep analysis
     compare.py             Detector comparison framework
+  examples/                Two-Tower and DLRM sample models
 tests/
 run_evaluation.py          Top-level evaluation script
 eval_movielens.py          MovieLens-1M evaluation script

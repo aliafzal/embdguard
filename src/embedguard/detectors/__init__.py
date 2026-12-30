@@ -1,8 +1,8 @@
 """Base detector interface for embedding anomaly detection."""
 from abc import ABC, abstractmethod
 
-from src.alerts import Alert
-from src.stats import StatAccumulator
+from embedguard.alerts import Alert
+from embedguard.stats import StatAccumulator
 
 
 class BaseDetector(ABC):

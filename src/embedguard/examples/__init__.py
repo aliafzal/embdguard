@@ -1,8 +1,8 @@
 """
-src.models — Re-exports all public model names.
+embedguard.examples — Re-exports all public model names.
 
 Usage:
-    from src.models import TwoTower, DLRM, build_ebc, make_kjt
+    from embedguard.examples import TwoTower, DLRM, build_ebc, make_kjt
 """
 from .common import (
     EmbeddingBagConfig,

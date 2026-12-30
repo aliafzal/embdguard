@@ -1,26 +1,25 @@
-"""Demo: EmbdGuard detecting and defending against embedding poisoning.
+"""Demo: EmbedGuard detecting and defending against embedding poisoning.
 
 Creates a Two-Tower model with a realistic item space, trains on clean data
 to build a baseline, then injects DLAttack-style poisoned batches where fake
-users all interact with one target item. EmbdGuard catches the anomaly and
+users all interact with one target item. EmbedGuard catches the anomaly and
 active defenses mitigate it.
 """
-import sys, os
+import os
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, REPO_ROOT)
 
 import torch
 import numpy as np
 
-from src.models import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
+from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 
-from src.guard import EmbdGuard
-from src.detectors.gradient_anomaly import GradientAnomalyDetector
-from src.detectors.access_frequency import AccessFrequencyDetector
-from src.detectors.embedding_drift import EmbeddingDriftDetector
-from src.detectors.temporal_access import TemporalAccessDetector
-from src.defenses.row_freeze import RowFreezeDefense
+from embedguard.guard import EmbedGuard
+from embedguard.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.defenses.row_freeze import RowFreezeDefense
 
 device = torch.device("cpu")
 LOG_PATH = os.path.join(REPO_ROOT, "demo_log.jsonl")
@@ -37,8 +36,8 @@ two_tower = TwoTower(ebc, layer_sizes=[64, 32], device=device)
 model = TwoTowerTrainTask(two_tower)
 optimizer = make_optimizer(model)
 
-# ── Attach EmbdGuard with detectors + defense ──
-guard = EmbdGuard(model, log_path=LOG_PATH)
+# ── Attach EmbedGuard with detectors + defense ──
+guard = EmbedGuard(model, log_path=LOG_PATH)
 guard.add_detector(GradientAnomalyDetector(threshold_z=3.0, min_steps=20))
 guard.add_detector(AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10))
 guard.add_detector(EmbeddingDriftDetector(drift_threshold_z=3.0, min_steps=10))
@@ -91,8 +90,8 @@ guard.detach()
 
 # ── Summary ──
 print("\n── Evaluation ──")
-from src.evaluation.harness import EvalRun, DataConfig, AttackConfig
-from src.evaluation.compare import compare, format_comparison
+from embedguard.evaluation.harness import EvalRun, DataConfig, AttackConfig
+from embedguard.evaluation.compare import compare, format_comparison
 
 configs = [
     {"name": "access_freq", "detectors": [AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10)]},

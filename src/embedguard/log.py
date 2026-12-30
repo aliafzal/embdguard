@@ -1,5 +1,6 @@
 """Structured JSONL logger for embedding stats and alerts."""
 import json
+import os
 
 
 class JSONLLogger:
@@ -11,6 +12,7 @@ class JSONLLogger:
 
     def __init__(self, path: str):
         self._path = path
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self._file = open(path, "a")
 
     def log_stats(self, step: int, table_stats: dict) -> None:
