@@ -137,3 +137,7 @@ notebooks/
   validate_movielens.ipynb MovieLens-1M validation notebook
 dlattack_research/
 ```
+
+## License
+
+[BSD-3-Clause](LICENSE)
