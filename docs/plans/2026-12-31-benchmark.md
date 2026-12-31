@@ -171,12 +171,12 @@ def inject(events: Events, attack: Attack, rng) -> tuple[Events, np.ndarray]: ..
     # the attacked stream, and a mask that marks fake events
 ```
 
-- [ ] Each fake user is a new ID after the real ones, and looks up the target once. Fillers use only what is public before `start`: `random` picks any item released by then, `proportional` follows positive counts, `bandwagon` picks from the 500 most popular, and `copied` takes the latest items of one real user. If that user has too few, take more from another.
-- [ ] Raise `ValueError` if the attack starts before day 0 or ends after `events.end`. It is never cut short.
-- [ ] A filler is never the target.
-- [ ] Timing: each fake user copies one real user first seen before `start`. Its events fall on random days of the attack, at times of day drawn from that user's events. This is a simplification of "timing of real new users", because the synthetic stream has no sign-up dates. Say so in the docstring.
-- [ ] Fake events get their own negatives. Real events keep theirs.
-- [ ] Write the failing tests, each run for all four kinds:
+- [x] Each fake user is a new ID after the real ones, and looks up the target once. Fillers use only what is public before `start`: `random` picks any item released by then, `proportional` follows positive counts, `bandwagon` picks from the 500 most popular, and `copied` takes the latest items of one real user. If that user has too few, take more from another.
+- [x] Raise `ValueError` if the attack starts before day 0 or ends after `events.end`. It is never cut short.
+- [x] A filler is never the target.
+- [x] Timing: each fake user copies one real user first seen before `start`. Its events fall on random days of the attack, at times of day drawn from that user's events. This is a simplification of "timing of real new users", because the synthetic stream has no sign-up dates. Say so in the docstring.
+- [x] Fake events get their own negatives. Real events keep theirs.
+- [x] Write the failing tests, each run for all four kinds:
 
 ```python
 def test_real_events_are_unchanged():
@@ -189,7 +189,7 @@ def test_filler_counts(): ...   # 30, and the median
 def test_attack_that_does_not_fit_is_refused(): ...   # day 45 for 30 days in a 60-day stream
 ```
 
-- [ ] Commit: `Add fake accounts with four kinds of fillers`
+- [x] Commit: `Add fake accounts with four kinds of fillers`
 
 ### Task 4: Replay and the two baselines
 
