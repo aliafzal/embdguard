@@ -16,7 +16,10 @@ PASS_RECALL, PASS_BUDGET = 0.5, 10
 
 @dataclass(frozen=True)
 class Scores:
-    """One detector on one stream, with one entry per scored (window, row)."""
+    """One detector on one stream, with one entry per scored (window, row).
+
+    Scores are never negative. 0 means not suspicious, and such a row is never flagged.
+    """
 
     window: np.ndarray
     row: np.ndarray
@@ -28,6 +31,8 @@ class Scores:
             raise ValueError("window, row and score must have the same length")
         if np.isnan(self.score).any():
             raise ValueError("score contains NaN, which cannot be ranked")
+        if (np.asarray(self.score) < 0).any():
+            raise ValueError("score must not be negative: 0 means not suspicious")
 
     def order(self) -> np.ndarray:
         """Entries from most to least suspicious. Ties go by window, then by row."""
@@ -58,13 +63,15 @@ def flag(scores: Scores, threshold: float | None, budget: float) -> set[int] | N
     """The rows flagged at this threshold, or None if the budget is not measurable.
 
     The allowance is a hard limit. If more entries reach the threshold, the highest are kept.
-    A row flagged in two windows uses two flags.
+    A row flagged in two windows uses two flags. A row that scores 0 is never flagged, so with
+    a threshold of 0 these are all suspicious rows, up to the allowance.
     """
     limit = allowance(scores, budget)
     if threshold is None or limit == 0:
         return None
     order = scores.order()
-    kept = order[scores.score[order] >= threshold][:limit]
+    score = scores.score[order]
+    kept = order[(score >= threshold) & (score > 0)][:limit]
     return set(scores.row[kept].tolist())
 
 
