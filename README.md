@@ -91,13 +91,13 @@ What works:
 What to know:
 
 - Each rank reports only its `top_k` most looked-up rows per table, 1000 by default. The guard warns the first time a table has more rows than that. Raise `top_k` to see more of them.
-- `AccessFrequencyDetector` and `TemporalAccessDetector` work. Keep `check_interval` at 1 for them, because they get weaker as it grows.
+- `AccessFrequencyDetector` works, and so does the experimental `TemporalAccessDetector`. Keep `check_interval` at 1 for them, because they get weaker as it grows.
 - If the model is resharded, `guard.step()` raises an error. Create a new guard.
 
 What is refused with an error, besides the cases above:
 
 - Virtual tables.
-- Detectors that need weights or gradients: `EmbeddingDriftDetector` and all the experimental ones.
+- Detectors that need weights or gradients: `EmbeddingDriftDetector` and all the experimental ones except `TemporalAccessDetector`.
 - All experimental defenses.
 
 Sharded support is tested on CPU only, with two and four processes. It has not been tested on GPUs.
@@ -110,7 +110,6 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 |----------|--------|-----------------|
 | `AccessFrequencyDetector` | Max/mean access count ratio | One item accessed disproportionately often |
 | `EmbeddingDriftDetector` | Per-row L2 drift from reference | Slow-and-steady weight shifts on target items |
-| `TemporalAccessDetector` | Jaccard overlap + burst score | Same item appearing in top-K every step |
 
 ## Experimental
 
@@ -121,6 +120,7 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 | `GradientAnomalyDetector` | Z-score of gradient norm | Sudden gradient spikes from poisoned batches |
 | `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
 | `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
+| `TemporalAccessDetector` | Jaccard overlap + burst score | Same item looked up every step. Known not to work: it favours low row numbers |
 
 ## Benchmark
 
@@ -168,6 +168,7 @@ src/embedguard/
   guard.py                EmbedGuard orchestrator + defense integration
   observe.py              Records of which rows are looked up in training
   sync.py                 Combines the lookups of all ranks of a sharded model
+  pairs.py                Counts new accounts per item over all ranks
   hooks.py                Gradient stats for the experimental detectors
   stats.py                StatAccumulator ring buffer
   alerts.py               Alert dataclass
@@ -176,11 +177,12 @@ src/embedguard/
     __init__.py            BaseDetector ABC
     access_frequency.py    Access concentration detection
     embedding_drift.py     Weight drift from reference snapshot
-    temporal_access.py     Temporal access patterns (Jaccard + burst)
+    new_accounts.py        Items that many new accounts look up
   experimental/            Not validated, may change or be removed
     detectors/
       gradient_anomaly.py       Z-score gradient spike detection
       gradient_distribution.py  Gradient shape analysis (kurtosis + concentration)
+      temporal_access.py        Temporal access patterns (Jaccard + burst)
       tia.py                    Target Item Analysis detection
     defenses/
       __init__.py               BaseDefense ABC

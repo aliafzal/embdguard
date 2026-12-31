@@ -276,10 +276,10 @@ class EmbedGuard:
     A detector that needs pairs of user and item gets them from ``record_pairs``, which the
     training loop must then call before every ``step()``, on every rank.
 
-    Statistics are kept per check instead of per step. AccessFrequencyDetector and
-    TemporalAccessDetector note only which rows each entry holds, not ``row_counts``, so on
-    a sharded model they get weaker as ``check_interval`` grows: over a long interval, most
-    rows appear in every check. Keep it at 1 for them.
+    Statistics are kept per check instead of per step. AccessFrequencyDetector and the
+    experimental TemporalAccessDetector note only which rows each entry holds, not
+    ``row_counts``, so on a sharded model they get weaker as ``check_interval`` grows: over a
+    long interval, most rows appear in every check. Keep it at 1 for them.
 
     Only global rank 0 writes to ``log_path``.
     """

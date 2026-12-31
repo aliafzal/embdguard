@@ -8,12 +8,12 @@ import torch.nn as nn
 from embedguard import EmbedGuard, UnobservableTableError
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.temporal_access import TemporalAccessDetector
 from embedguard.experimental.defenses.gradient_clip import GradientClipDefense
 from embedguard.experimental.defenses.interaction_filter import InteractionFilterDefense
 from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
 from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
+from embedguard.experimental.detectors.temporal_access import TemporalAccessDetector
 
 from tests.helpers import examples
 from tests.sharded import build_sharded, expect, expect_error, look_up, run_ranks

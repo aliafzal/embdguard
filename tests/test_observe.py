@@ -4,7 +4,7 @@ import torch
 
 from embedguard import EmbedGuard
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
-from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.experimental.detectors.temporal_access import TemporalAccessDetector
 from embedguard.observe import PlainObserver
 
 from tests.helpers import examples
