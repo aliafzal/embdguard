@@ -8,7 +8,7 @@ Work goes in order. A step without a plan needs one, reviewed and merged, before
 |---|---|---|
 | 1. Package, license, CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), tasks 1-6 | Done |
 | 2. Real TorchRec in CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), task 7 | Not started |
-| 3. Observe sharded models | To be written | |
+| 3. Observe sharded models | [sharded-observer](plans/2026-12-31-sharded-observer.md) | Not started |
 | 4. Benchmark | To be written | |
 | 5. Detectors measured against both baselines | To be written | |
 | 6. README from measured results, two-GPU check, release 0.1.0 | To be written | |
