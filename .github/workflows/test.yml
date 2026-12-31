@@ -32,3 +32,36 @@ jobs:
       - name: Install the package
         run: pip install -e ".[dev]"
       - run: pytest tests/
+
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: |
+          pip install build
+          python -m build
+      - name: Install the wheel in a new environment
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install torch --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+      - name: Import it and run the README example from an empty folder
+        run: |
+          mkdir "$RUNNER_TEMP/empty"
+          python - <<'PY' > "$RUNNER_TEMP/example.py"
+          import re
+          readme = open("README.md", encoding="utf-8").read()
+          print(re.search(r"^```python\n(.*?)^```", readme, re.M | re.S)[1])
+          PY
+          cd "$RUNNER_TEMP/empty"
+          "$RUNNER_TEMP/clean/bin/python" -c "import embedguard; print(embedguard.__file__); assert 'site-packages' in embedguard.__file__"
+          "$RUNNER_TEMP/clean/bin/python" "$RUNNER_TEMP/example.py" > output.txt
+          cat output.txt
+          grep -q alerts output.txt
