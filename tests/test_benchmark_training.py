@@ -11,15 +11,18 @@ import pytest
 import torch
 import torch.distributed as dist
 
+from embedguard import EmbedGuard
 from embedguard.benchmark.attacks import Attack, inject
 from embedguard.benchmark.replay import (
-    AttackSetting, GuardView, Surge, _child, plan_attacks, recall_table,
+    AttackSetting, GuardView, Surge, _child, item_lookups, plan_attacks, recall_table, reported,
 )
 from embedguard.benchmark.streams import ATTACK_START, SyntheticConfig, item_groups, synthetic
 from embedguard.benchmark.training import (
     RISE, SUCCESS_SHARE, Recommender, TrainConfig, Trainer, _compare, effect,
     success_table,
 )
+from embedguard.detectors import BaseDetector
+from embedguard.observe import ShardedObserver
 
 from tests.sharded import expect, expect_error, run_ranks
 
@@ -75,6 +78,66 @@ def check_restart_equals_training_straight_through(rank):
 
 def test_restart_equals_training_straight_through():
     run_ranks(check_restart_equals_training_straight_through, 1, 1)
+
+
+def check_observer_records_every_lookup(rank):
+    events, _, _ = small_attack()
+    recommender = Recommender(events.n_users, 0, events.n_items, CONFIG, seed=0)
+    observer = ShardedObserver(recommender.model.module[0], ["t_item_id"])
+    observer.attach()
+    counts = torch.zeros(events.n_items, dtype=torch.long)
+
+    def add(optimizer, args, kwargs):
+        for record in observer.collect():
+            counts.add_(torch.bincount(record.rows, minlength=events.n_items))
+
+    recommender.optimizer.register_step_post_hook(add)
+    recommender.train(events, 0, 20_000)  # the last batch is not full
+    expected = np.bincount(item_lookups(events)[:40_000], minlength=events.n_items)
+    assert np.array_equal(counts.numpy(), expected), "the observer missed or added lookups"
+
+
+def test_observer_records_every_lookup():
+    run_ranks(check_observer_records_every_lookup, 1, 1)
+
+
+class Keep(BaseDetector):
+    """Stores the rows and counts of the item table that the guard passes on."""
+
+    name = "keep"
+
+    def __init__(self):
+        self.steps = []
+
+    def check(self, step, table_stats, model):
+        stats = table_stats["t_item_id"]
+        rows, counts = stats.get("accessed_ids")[-1], stats.get("row_counts")[-1]
+        self.steps.append(dict(zip(rows, counts)))
+        return []
+
+
+def check_guard_reports_what_replay_scores(rank):
+    events, attacked, _ = small_attack()
+    recommender = Recommender(events.n_users, 100, events.n_items, CONFIG, seed=0)
+    view = GuardView(exchange=2 * CONFIG.batch, top_k=50)
+    detector = Keep()
+    guard = EmbedGuard(recommender.model, top_k=view.top_k)
+    guard.add_detector(detector)
+    recommender.optimizer.register_step_post_hook(lambda *_: guard.step())
+    recommender.train(attacked, 0, 10 * CONFIG.batch)
+
+    lookups = item_lookups(attacked)
+    expect(len(detector.steps), 10, "steps")
+    for step, kept in enumerate(detector.steps, 1):
+        part = lookups[(step - 1) * view.exchange : step * view.exchange]
+        counts = reported(part, view, first_exchange=step)
+        expect(kept, {int(r): int(counts[r]) for r in np.flatnonzero(counts)}, f"step {step}")
+        assert len(kept) < len(set(part.tolist())), "the test needs rows that are left out"
+
+
+@pytest.mark.filterwarnings("ignore:More rows were looked up")
+def test_guard_reports_what_replay_scores():
+    run_ranks(check_guard_reports_what_replay_scores, 1, 1)
 
 
 def check_hit_rate_on_a_hand_made_model(rank):
