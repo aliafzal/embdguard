@@ -92,9 +92,9 @@ def test_forward_without_backward_is_dropped():
 
 **Produces:** `class ShardedObserver` (same interface, built as `ShardedObserver(collection, tables)`), and in `tests/sharded.py`: `run_ranks(fn, world_size, ranks_per_host)`, which starts processes over gloo and fails the test if any rank fails or if 90 seconds pass, and `build_sharded(sharding, kernel="dense")`, which returns a sharded model with tables `t_a` (11 rows, features `f0` and `f1`) and `t_b` (13 rows, feature `f1`), both 256 wide.
 
-- [ ] For each lookup, unwrap `DistributedDataParallel`, then list one (table, row offset, counted) per input key by walking `grouped_configs`. Offsets come from `local_metadata.shard_offsets`. A shard is counted when its column offset is 0. Data-parallel tables have no metadata: use offset 0 and count them. Hook the wrapped lookup, not the inner one.
-- [ ] In the hook, check that the input's keys equal the expected features, then slice `values()` with `offset_per_key()`.
-- [ ] Write the failing test. Run all sharding types in one `run_ranks` call, because starting processes takes most of the time:
+- [x] For each lookup, unwrap `DistributedDataParallel`, then list one (table, row offset, counted) per input key by walking `grouped_configs`. Offsets come from `local_metadata.shard_offsets`. A shard is counted when its column offset is 0. Data-parallel tables have no metadata: use offset 0 and count them. Hook the wrapped lookup, not the inner one.
+- [x] In the hook, check that the input's keys equal the expected features, then slice `values()` with `offset_per_key()`.
+- [x] Write the failing test. Run all sharding types in one `run_ranks` call, because starting processes takes most of the time:
 
 ```python
 @pytest.mark.parametrize("world_size, ranks_per_host", [(2, 2), (4, 2)])
@@ -104,12 +104,12 @@ def test_rows_match_the_batches(world_size, ranks_per_host):
     # counts from the records, summed over ranks == counts from the batches, for both tables
 ```
 
-- [ ] Repeat task 1's evaluation, overlap and dropped-forward tests on a fused row-wise model.
-- [ ] Refuse virtual tables in `__init__` with `UnobservableTableError`, naming them. Read `use_virtual_table` from the collection's own table configs and the `*_virtual_table` kernels from its `module_sharding_plan`, not from `grouped_configs`. Every rank has those, so every rank refuses. `grouped_configs` is empty on a rank that holds no tables, and that rank would go on to wait for the others.
-- [ ] Also refuse a table that is not data-parallel and has no `local_metadata`, and a lookup without `grouped_configs`. Test each refusal by editing the config of a sharded model.
-- [ ] `collect()` raises `RuntimeError` when the entries of `_lookups` are not the ones that were hooked. The message says the model was resharded and a new guard is needed. Test it by calling `_softcopy_lookups()` and `_create_lookups()`, as TorchRec's `update_shards` does. The full call hangs on gloo.
-- [ ] Verify: the `torchrec` CI job passes with 0 skipped.
-- [ ] Commits: `Observe sharded lookups with global row numbers`, `Refuse sharded tables that cannot be observed`, `Detect resharding`
+- [x] Repeat task 1's evaluation, overlap and dropped-forward tests on a fused row-wise model.
+- [x] Refuse virtual tables in `__init__` with `UnobservableTableError`, naming them. Read `use_virtual_table` from the collection's own table configs and the `*_virtual_table` kernels from its `module_sharding_plan`, not from `grouped_configs`. Every rank has those, so every rank refuses. `grouped_configs` is empty on a rank that holds no tables, and that rank would go on to wait for the others.
+- [x] Also refuse a table that is not data-parallel and has no `local_metadata`, and a lookup without `grouped_configs`. Test each refusal by editing the config of a sharded model.
+- [x] `collect()` raises `RuntimeError` when the entries of `_lookups` are not the ones that were hooked. The message says the model was resharded and a new guard is needed. Test it by calling `_softcopy_lookups()` and `_create_lookups()`, as TorchRec's `update_shards` does. The full call hangs on gloo.
+- [x] Verify: the `torchrec` CI job passes with 0 skipped.
+- [x] Commits: `Observe sharded lookups with global row numbers`, `Refuse sharded tables that cannot be observed`, `Detect resharding`
 
 ### Task 3: Accept sharded models in the guard
 

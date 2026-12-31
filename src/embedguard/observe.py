@@ -160,6 +160,15 @@ class ShardedObserver:
             raise RuntimeError(
                 f"Could not record a lookup of a sharded model: {self._error}"
             ) from self._error
+        # Resharding keeps the list but replaces its entries, and the hooks go with the old ones
+        current = self._collection._lookups
+        if len(current) != len(self._lookups) or any(
+            new is not old for new, old in zip(current, self._lookups)
+        ):
+            raise RuntimeError(
+                "TorchRec replaced the lookups of a sharded model, so they are no longer "
+                "watched. The model was resharded and needs a new guard."
+            )
         return self._queue.collect()
 
     def detach(self) -> None:

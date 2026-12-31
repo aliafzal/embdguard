@@ -208,3 +208,27 @@ def check_refusals(rank):
 
 def test_tables_that_cannot_be_observed_are_refused():
     run_ranks(check_refusals, 2, 2)
+
+
+def check_resharding_is_detected(rank):
+    # Only rank 1 holds the tables, and rank 0 must notice too
+    model = build_sharded("table_wise")
+    collection = model.module[0]
+    observer = observe(model)
+    look_up(model, f0=[1]).backward()
+    expect(collected(observer), {("t_a", 1): 2}, "before resharding")
+
+    # What update_shards does to the lookups. The full call hangs on gloo.
+    lookups = collection._lookups
+    collection._softcopy_lookups()
+    collection._create_lookups()
+    assert collection._lookups is lookups, "the list is the same, only its entries change"
+    for _ in range(2):
+        expect_error(RuntimeError, ["resharded", "new guard"], observer.collect)
+
+    observer.detach()
+    assert ShardedObserver(collection, ["t_a"]).collect() == [], "a new observer works"
+
+
+def test_resharding_is_detected():
+    run_ranks(check_resharding_is_detected, 2, 2)
