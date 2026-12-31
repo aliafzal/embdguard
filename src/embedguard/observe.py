@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 from torch.distributed import ProcessGroup
 from torch.nn.parallel import DistributedDataParallel
@@ -263,3 +264,24 @@ class ShardedObserver:
             for i, key in enumerate(keys)
             if key.counted
         ]
+
+
+def process_group_of(model: nn.Module, observers: list[TableObserver]) -> ProcessGroup:
+    """Return the ranks that train a model with sharded tables.
+
+    Taken from the watched sharded collections, or from any sharded module if only
+    unsharded collections are watched.
+    """
+    groups = [o.process_group for o in observers if isinstance(o, ShardedObserver)]
+    if not groups:
+        environments = [getattr(module, "_env", None) for module in model.modules()]
+        groups = [getattr(env, "process_group", None) for env in environments]
+        groups = [group for group in groups if group is not None][:1]
+    if not groups:
+        raise ValueError("The sharded model has no process group, so its ranks are unknown.")
+    if len({tuple(dist.get_process_group_ranks(group)) for group in groups}) > 1:
+        raise ValueError(
+            "The watched collections are sharded over different ranks. "
+            "Watch each of them with its own guard, using table_names."
+        )
+    return groups[0]

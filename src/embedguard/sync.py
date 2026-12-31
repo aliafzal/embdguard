@@ -24,7 +24,7 @@ class _LocalCounts:
 
     @classmethod
     def of(cls, rows: torch.Tensor, top_k: int) -> "_LocalCounts":
-        distinct, counts = rows.unique(return_counts=True)
+        distinct, counts = rows.long().unique(return_counts=True)
         # A stable sort keeps equal counts in the order of the row numbers
         return cls(distinct, counts, counts.argsort(descending=True, stable=True)[:top_k])
 

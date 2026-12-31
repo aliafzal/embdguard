@@ -3,8 +3,6 @@
 The functions named `check_*` run on every rank. pytest does not rewrite their
 assertions, so they carry their own messages.
 """
-from collections import Counter
-
 import torch.nn as nn
 
 from embedguard import EmbedGuard, UnobservableTableError
@@ -18,7 +16,7 @@ from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDe
 from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 
 from tests.helpers import examples
-from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
+from tests.sharded import build_sharded, expect, expect_error, look_up, run_ranks
 
 
 def other_sharded():
@@ -32,14 +30,14 @@ def other_sharded():
     return cls()
 
 
-def rows_of_last_step(guard):
-    """Count, over all ranks, on how many ranks each (table, row) was looked up."""
-    counts = Counter()
-    for table in guard.summary():
-        steps = guard.get_stats(table).get("accessed_ids")
-        if len(steps):
-            counts.update((table, int(row)) for row in steps[-1])
-    return over_ranks(counts)
+def counts_of_last_step(guard):
+    """Return {(table, row): lookups over all ranks}, as this rank sees it."""
+    return {
+        (table, int(row)): int(count)
+        for table in guard.summary()
+        for stats in [guard.get_stats(table)]
+        for row, count in zip(stats.get("accessed_ids")[-1], stats.get("row_counts")[-1])
+    }
 
 
 def check_lookups_reach_the_guard(rank):
@@ -49,12 +47,12 @@ def check_lookups_reach_the_guard(rank):
             expect(list(guard.summary()), ["t_a", "t_b"], f"{sharding}: watched tables")
             look_up(model, f0=[1, 1, 9], f1=[3]).backward()
             guard.step()
-            lookups = sum(guard.get_stats("t_a").get("n_lookups"))
-            expect(over_ranks(Counter(t_a=int(lookups))), {"t_a": 8}, f"{sharding}: lookups")
-            holders = 2 if sharding == "data_parallel" else 1
             expect(
-                rows_of_last_step(guard),
-                dict.fromkeys([("t_a", 1), ("t_a", 3), ("t_a", 9), ("t_b", 3)], holders),
+                guard.get_stats("t_a").get("n_lookups").tolist(), [8], f"{sharding}: lookups"
+            )
+            expect(
+                counts_of_last_step(guard),
+                {("t_a", 1): 4, ("t_a", 3): 2, ("t_a", 9): 2, ("t_b", 3): 2},
                 f"{sharding}: rows",
             )
 
@@ -73,8 +71,8 @@ def check_modules_around_a_sharded_collection(rank):
         look_up(model, f0=[1, 1, 9], f1=[3]).backward()
         guard.step()
         expect(
-            rows_of_last_step(guard),
-            dict.fromkeys([("t_a", 1), ("t_a", 3), ("t_a", 9), ("t_b", 3)], 1),
+            counts_of_last_step(guard),
+            {("t_a", 1): 4, ("t_a", 3): 2, ("t_a", 9): 2, ("t_b", 3): 2},
             "feature-processed: rows",
         )
 

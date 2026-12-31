@@ -2,15 +2,22 @@
 from collections import Counter
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 
 from embedguard._torchrec import torchrec_import_error
 from embedguard.detectors import BaseDetector
 from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
-from embedguard.observe import LookupRecord, PlainObserver, ShardedObserver, TableObserver
+from embedguard.observe import (
+    LookupRecord, PlainObserver, ShardedObserver, TableObserver, process_group_of
+)
 from embedguard.stats import StatAccumulator
+from embedguard.sync import combine, exchange_device
 from embedguard.log import JSONLLogger
+
+# Statistics that are lists with one entry per row, not one number per step
+_ROW_STATS = ("accessed_ids", "row_counts")
 
 
 def _collection_types() -> tuple[type, ...]:
@@ -170,15 +177,18 @@ def _refuse_unwatched_tables(model: nn.Module, ebcs: dict) -> None:
         )
 
 
+def _rows_by_table(records: list[LookupRecord]) -> dict[str, torch.Tensor]:
+    """Join the rows of each table. Tables without a record are left out."""
+    parts: dict[str, list[torch.Tensor]] = {}
+    for record in records:
+        parts.setdefault(record.table, []).append(record.rows)
+    return {table: torch.cat(rows) for table, rows in parts.items()}
+
+
 def _lookup_stats(records: list[LookupRecord]) -> dict[str, dict]:
     """Summarise one step's records per table. Tables without a record are left out."""
-    rows_by_table: dict[str, list[torch.Tensor]] = {}
-    for record in records:
-        rows_by_table.setdefault(record.table, []).append(record.rows)
-
     stats = {}
-    for table, parts in rows_by_table.items():
-        rows = torch.cat(parts)
+    for table, rows in _rows_by_table(records).items():
         accessed_ids = rows.unique().tolist()  # sorted
         stats[table] = {
             "n_lookups": rows.numel(),  # duplicates included
@@ -210,8 +220,12 @@ class EmbedGuard:
     which tables to watch. Plain nn.Embedding layers are neither watched nor reported,
     because models also use them for other things, such as positions.
 
-    On a sharded model, each rank reports only the lookups that its own shards receive.
-    The ranks' counts are not combined yet.
+    On a sharded model, create the guard on every rank, with the same arguments. Every
+    ``check_interval``-th step, the ranks combine their lookups since the last check, and all
+    of them get the same alerts. Each rank sends the ``top_k`` rows of each table that it saw
+    most often. A row outside the top rows of every rank is not reported, although
+    ``n_lookups`` includes it. Statistics are kept per check instead of per step. Only global
+    rank 0 writes to ``log_path``.
     """
 
     def __init__(
@@ -222,7 +236,10 @@ class EmbedGuard:
         log_path: str | None = None,
         window_size: int = 100,
         check_interval: int = 1,
+        top_k: int = 1000,
     ):
+        if top_k < 1:
+            raise ValueError(f"top_k must be at least 1, not {top_k}.")
         self._model = model
         self._window_size = window_size
         self._check_interval = check_interval
@@ -250,12 +267,20 @@ class EmbedGuard:
             for name, tables in selected.items()
         ]
         self._sharded = _has_sharded_tables(model)
-        self._logger = JSONLLogger(log_path) if log_path else None
+        if self._sharded:
+            self._top_k = top_k
+            self._group = process_group_of(model, self._observers)
+            self._records: list[LookupRecord] = []  # since the last exchange
+            self._error: str | None = None  # why this rank can no longer record lookups
+        writes_log = log_path and (not self._sharded or dist.get_rank() == 0)
+        self._logger = JSONLLogger(log_path) if writes_log else None
 
         for observer in self._observers:
             observer.attach()
         for ebc_name, names in selected.items():
-            if not _is_sharded(ebcs[ebc_name]):  # sharded tables get no gradient hooks
+            # On a sharded model, gradient statistics are not collected, also not those of an
+            # unsharded collection in it, because they would differ between ranks
+            if not self._sharded:
                 hooks = EBCHooks(ebcs[ebc_name], table_names=names)
                 hooks.attach()
                 self._hooks_list.append(hooks)
@@ -297,32 +322,37 @@ class EmbedGuard:
         """Call after optimizer.step(). Collects stats, runs detectors.
 
         Returns list of Alert objects (empty if nothing anomalous).
+
+        On a sharded model, every rank must call this the same number of times. The ranks
+        wait for each other at every ``check_interval``-th call. If one of them could not
+        record its lookups, that call raises RuntimeError on all of them.
         """
         self._step_count += 1
+        checks_now = self._step_count % self._check_interval == 0
 
-        step_stats: dict[str, dict] = {table: {} for table in self._table_stats}
-        for observer in self._observers:
-            for table, stats in _lookup_stats(observer.collect()).items():
-                step_stats[table].update(stats)
-        for hooks in self._hooks_list:
-            for table, stats in hooks.collect().items():
-                step_stats[table].update(stats)
+        if self._sharded:
+            self._keep_records()
+            if not checks_now:
+                return []
+            step_stats = self._exchange()
+        else:
+            step_stats = self._local_stats()
         # Keep every step's lookups until the next scheduled check has run
-        checked_last_step = (self._step_count - 1) % self._check_interval == 0
+        checked_last_step = self._sharded or (self._step_count - 1) % self._check_interval == 0
         for table, stats in step_stats.items():
             self._table_stats[table].push(stats, continues=not checked_last_step)
 
         # Log only what this step measured
         if self._logger:
             snapshot = {
-                table: {s: float(v) for s, v in stats.items() if s != "accessed_ids"}
+                table: {s: float(v) for s, v in stats.items() if s not in _ROW_STATS}
                 for table, stats in step_stats.items()
             }
             self._logger.log_stats(self._step_count, snapshot)
 
         # Run detectors on schedule
         alerts = []
-        if self._step_count % self._check_interval == 0:
+        if checks_now:
             for detector in self._detectors:
                 new_alerts = detector.check(
                     self._step_count, self._table_stats, self._model
@@ -349,11 +379,56 @@ class EmbedGuard:
 
         return alerts
 
+    def _local_stats(self) -> dict[str, dict]:
+        """Summarise what this process looked up in one step."""
+        step_stats: dict[str, dict] = {table: {} for table in self._table_stats}
+        for observer in self._observers:
+            for table, stats in _lookup_stats(observer.collect()).items():
+                step_stats[table].update(stats)
+        for hooks in self._hooks_list:
+            for table, stats in hooks.collect().items():
+                step_stats[table].update(stats)
+        return step_stats
+
+    def _keep_records(self) -> None:
+        """Hold this step's lookups, or the error, until the next exchange.
+
+        Raising here would leave the other ranks waiting for this one.
+        """
+        try:
+            for observer in self._observers:
+                self._records += observer.collect()
+        except Exception as error:
+            self._error = self._error or str(error) or repr(error)
+
+    def _exchange(self) -> dict[str, dict]:
+        """Combine the lookups of all ranks since the last exchange."""
+        rows = {table: torch.empty(0, dtype=torch.long) for table in self._table_stats}
+        try:
+            rows.update(_rows_by_table(self._records))
+        except Exception as error:  # such as too little memory
+            self._error = self._error or str(error) or repr(error)
+        self._records = []
+        device = exchange_device(self._group)
+        totals = combine(rows, self._error, self._top_k, self._group, device)
+        stats = {}
+        for table, total in totals.items():
+            stats[table] = {}
+            if total.n_lookups:
+                by_row = total.rows.argsort()
+                stats[table] = {
+                    "n_lookups": total.n_lookups,
+                    "accessed_ids": total.rows[by_row].tolist(),
+                    "row_counts": total.counts[by_row].tolist(),
+                }
+        return stats
+
     def run_detector(self, detector) -> list:
         """Run a specific detector immediately (outside normal schedule).
 
         The built-in access detectors get the lookups since the last scheduled check
         that they have not had yet. Other detectors still get those lookups too.
+        On a sharded model, lookups after the last check are not available yet.
         Refuses the same detectors as ``add_detector``.
         """
         self._check_needs(detector)
@@ -375,7 +450,7 @@ class EmbedGuard:
                         "std": acc.rolling_std(s),
                         "latest": float(acc.get(s)[-1]) if len(acc.get(s)) > 0 else None,
                     }
-                    for s in acc.stat_names if s != "accessed_ids"
+                    for s in acc.stat_names if s not in _ROW_STATS
                 },
             }
         return result
