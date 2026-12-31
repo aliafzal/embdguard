@@ -64,18 +64,22 @@ def _run_rank(rank, fn, world_size, ranks_per_host, store):
     os._exit(0)
 
 
-def build_sharded(sharding, kernel="dense", features=None):
+def build_sharded(sharding, kernel="dense", features=None, feature_processed=False):
     """Return a sharded model, whose collection is `model.module[0]`.
 
     Table `t_a` has the features f0 and f1, and `t_b` has f1, unless `features` gives
     a dict with a list per table. `sharding` is the name of a
     sharding type, or a dict with one name per table. `kernel` applies to table-wise,
     column-wise and row-wise tables. TorchRec picks the kernel of the others.
+    With `feature_processed`, `model.module[0]` wraps the collection and weights its rows.
     """
     from torchrec.distributed import sharding_plan as sp
     from torchrec.distributed.embeddingbag import EmbeddingBagCollectionSharder
+    from torchrec.distributed.fp_embeddingbag import FeatureProcessedEmbeddingBagCollectionSharder
     from torchrec.distributed.model_parallel import DistributedModelParallel
     from torchrec.distributed.types import ShardingEnv, ShardingPlan
+    from torchrec.modules.feature_processor_ import PositionWeightedModule
+    from torchrec.modules.fp_embedding_modules import FeatureProcessedEmbeddingBagCollection
 
     ex = examples()
     world_size = dist.get_world_size()
@@ -102,8 +106,13 @@ def build_sharded(sharding, kernel="dense", features=None):
             for table, rows in ROWS.items()
         ],
         device=torch.device("meta"),
+        is_weighted=feature_processed,
     )
     sharder = EmbeddingBagCollectionSharder(fused_params={"learning_rate": 0.1})
+    if feature_processed:
+        processors = {name: PositionWeightedModule(max_feature_length=9) for name in ("f0", "f1")}
+        collection = FeatureProcessedEmbeddingBagCollection(collection, processors)
+        sharder = FeatureProcessedEmbeddingBagCollectionSharder(sharder)
     plan = sp.construct_module_sharding_plan(
         collection,
         {table: generators[name]() for table, name in sharding.items()},

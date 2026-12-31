@@ -5,9 +5,22 @@ assertions, so they carry their own messages.
 """
 from collections import Counter
 
-from embedguard import EmbedGuard
+import torch.nn as nn
+
+from embedguard import EmbedGuard, UnobservableTableError
 
 from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
+
+
+def other_sharded():
+    """A sharded module that is neither a collection nor a wrapper of one."""
+    from torchrec.distributed.types import ShardedModule
+
+    # Leave out the abstract methods, which the guard never calls
+    init = {"__init__": lambda self: nn.Module.__init__(self)}
+    cls = type("OtherSharded", (ShardedModule,), init)
+    cls.__abstractmethods__ = frozenset()
+    return cls()
 
 
 def rows_of_last_step(guard):
@@ -43,6 +56,32 @@ def check_lookups_reach_the_guard(rank):
 
 def test_lookups_of_a_sharded_model_reach_the_guard():
     run_ranks(check_lookups_reach_the_guard, 2, 2)
+
+
+def check_modules_around_a_sharded_collection(rank):
+    model = build_sharded("row_wise", feature_processed=True)
+    with EmbedGuard(model) as guard:
+        look_up(model, f0=[1, 1, 9], f1=[3]).backward()
+        guard.step()
+        expect(
+            rows_of_last_step(guard),
+            dict.fromkeys([("t_a", 1), ("t_a", 3), ("t_a", 9), ("t_b", 3)], 1),
+            "feature-processed: rows",
+        )
+
+    wrapper = type("NewWrapper", (nn.Sequential,), {"__module__": "torchrec.new"})
+    expect_error(
+        UnobservableTableError, ["t_a", "t_b", "NewWrapper"], lambda: EmbedGuard(wrapper(model))
+    )
+
+    # A sharded module of another kind holds tables that nobody watches
+    other = nn.ModuleDict({"watched": build_sharded("row_wise"), "other": other_sharded()})
+    expect_error(UnobservableTableError, ["other", "table_names"], lambda: EmbedGuard(other))
+    EmbedGuard(other, table_names=["t_a"]).detach()
+
+
+def test_modules_around_a_sharded_collection():
+    run_ranks(check_modules_around_a_sharded_collection, 2, 2)
 
 
 def check_a_refused_model_is_left_untouched(rank):

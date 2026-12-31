@@ -77,6 +77,86 @@ def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[
     return selected
 
 
+def _renumbering_class(module: nn.Module) -> type | None:
+    """Return the TorchRec class that may make this module replace IDs, or None.
+
+    TorchRec's managed collision and ITEP modules replace the IDs before the collection
+    they contain looks them up. Only wrappers known to keep the IDs are accepted, so one
+    that is not known here is refused. A user's subclass is judged by what it inherits.
+    """
+    from torchrec.distributed.fp_embeddingbag import (
+        ShardedFeatureProcessedEmbeddingBagCollection,
+    )
+    from torchrec.distributed.model_parallel import DistributedModelParallel
+    from torchrec.modules.fp_embedding_modules import FeatureProcessedEmbeddingBagCollection
+
+    keeps_ids = (
+        DistributedModelParallel,
+        FeatureProcessedEmbeddingBagCollection,
+        ShardedFeatureProcessedEmbeddingBagCollection,
+    )
+    classes = [c for c in type(module).__mro__ if issubclass(c, nn.Module)]
+    accepted = tuple(
+        c for c in classes if c in keeps_ids or c.__module__.startswith("torchrec.models.")
+    )
+    for cls in classes:
+        # What an accepted class inherits is accepted with it
+        related = issubclass(cls, accepted) or any(issubclass(a, cls) for a in accepted)
+        if cls.__module__.startswith("torchrec.") and not related:
+            return cls
+    return None
+
+
+def _refuse_renumbered_tables(model: nn.Module, ebcs: dict, selected: dict) -> None:
+    """Refuse selected tables whose IDs a module around their collection may replace.
+
+    The guard would name the wrong rows.
+    """
+    for path, module in model.named_modules():
+        cls = _renumbering_class(module)
+        if cls is None:
+            continue
+        inside = set(module.modules()) - {module}
+        tables = [n for name, names in selected.items() if ebcs[name] in inside for n in names]
+        if tables:
+            kind = type(module).__name__
+            if cls is not type(module):
+                kind += f", a {cls.__name__}"
+            raise UnobservableTableError(
+                f"Cannot observe embedding tables: {', '.join(tables)}. They are inside "
+                f"{path or 'the model'} ({kind}), a TorchRec module that may replace IDs "
+                "before the lookup, so the guard could name the wrong rows."
+            )
+
+
+def _refuse_unwatched_tables(model: nn.Module, ebcs: dict) -> None:
+    """Refuse a model that holds embedding tables outside the watched collections."""
+    from torchrec.distributed.types import ShardedModule
+    from torchrec.modules.embedding_modules import (
+        EmbeddingBagCollectionInterface,
+        EmbeddingCollectionInterface,
+    )
+
+    collections = set(ebcs.values())
+    watched = {module for collection in collections for module in collection.modules()}
+    kinds = (
+        EmbeddingBagCollectionInterface, EmbeddingCollectionInterface, ShardedModule, nn.EmbeddingBag
+    )
+    unwatched = [
+        f"{path or 'the model'} ({type(module).__name__})"
+        for path, module in model.named_modules()
+        if isinstance(module, kinds)
+        and module not in watched
+        # A sharded wrapper of a watched collection is left to _refuse_renumbered_tables
+        and not (isinstance(module, ShardedModule) and collections & set(module.modules()))
+    ]
+    if unwatched:
+        raise UnobservableTableError(
+            f"The model holds embedding tables that would not be watched: {', '.join(unwatched)}. "
+            "To watch only some tables, name them in table_names."
+        )
+
+
 def _lookup_stats(records: list[LookupRecord]) -> dict[str, dict]:
     """Summarise one step's records per table. Tables without a record are left out."""
     rows_by_table: dict[str, list[torch.Tensor]] = {}
@@ -112,6 +192,11 @@ class EmbedGuard:
 
         guard.detach()
 
+    The guard watches the tables in EmbeddingBagCollection modules, plain or sharded, and
+    refuses a model whose other embedding modules it would miss, unless ``table_names`` says
+    which tables to watch. Plain nn.Embedding layers are neither watched nor reported,
+    because models also use them for other things, such as positions.
+
     On a sharded model, each rank reports only the lookups that its own shards receive.
     The ranks' counts are not combined yet.
     """
@@ -144,6 +229,9 @@ class EmbedGuard:
 
         # Check everything before attaching, so a refused model is left untouched
         selected = _select_tables(ebcs, table_names)
+        _refuse_renumbered_tables(model, ebcs, selected)
+        if not table_names:
+            _refuse_unwatched_tables(model, ebcs)
         self._observers: list[TableObserver] = [
             (ShardedObserver if _is_sharded(ebcs[name]) else PlainObserver)(ebcs[name], tables)
             for name, tables in selected.items()
