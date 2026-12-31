@@ -27,7 +27,7 @@ def select_top(
     """
     distinct, counts = rows.long().unique(return_counts=True)
     # Often more than top_k rows tie. A stable sort keeps equal counts in this order.
-    order = _mix(distinct, turn).argsort()
+    order = mix(distinct, turn).argsort()
     order = order[counts[order].argsort(descending=True, stable=True)]
     return distinct, counts, order[:top_k]
 
@@ -56,7 +56,7 @@ class _LocalCounts:
         return result
 
 
-def _mix(rows: torch.Tensor, turn: int) -> torch.Tensor:
+def mix(rows: torch.Tensor, turn: int) -> torch.Tensor:
     """Give each row a number that looks random, changes with `turn`, and is never shared.
 
     It depends on nothing else, so all ranks put the same rows first. These are the steps of
@@ -111,9 +111,9 @@ def combine(
                 counted.append(table)
         except Exception as failure:
             error = f"{type(failure).__name__}: {failure}"
-    _raise_if_any_failed(error, group, device)
+    raise_if_any_failed(error, group, device)
 
-    every_top = _gather(top.to(device), group)  # rank, table, rows or counts, position
+    every_top = gather(top.to(device), group)  # rank, table, rows or counts, position
     candidates = [rows[rows >= 0].unique() for rows in every_top[:, :, 0].unbind(1)]
 
     # One vector: the counts of each table's candidates, then two numbers per table
@@ -135,15 +135,16 @@ def combine(
     return totals
 
 
-def _gather(tensor: torch.Tensor, group: ProcessGroup) -> torch.Tensor:
+def gather(tensor: torch.Tensor, group: ProcessGroup) -> torch.Tensor:
     """Stack the tensors of all ranks, which must have the same shape."""
     parts = [torch.empty_like(tensor) for _ in range(dist.get_world_size(group))]
     dist.all_gather(parts, tensor, group=group)
     return torch.stack(parts)
 
 
-def _raise_if_any_failed(error: str | None, group: ProcessGroup, device: torch.device) -> None:
-    flags = _gather(torch.tensor([int(error is not None)], device=device), group)
+def raise_if_any_failed(error: str | None, group: ProcessGroup, device: torch.device) -> None:
+    """Raise RuntimeError on every rank if `error` is not None on any. All must call this."""
+    flags = gather(torch.tensor([int(error is not None)], device=device), group)
     failed = [
         str(dist.get_global_rank(group, i))
         for i, flag in enumerate(flags.flatten().tolist())

@@ -123,14 +123,14 @@ class NewAccounts:
     def warm(self) -> bool: ...      # at least `age` windows are closed
 ```
 
-- [ ] `add` is a collective call. It first shares an error flag, as `combine` does. Move `_raise_if_any_failed` and `_gather` out of `sync.py`'s private names if both need them.
-- [ ] Each pair goes to rank `_mix(user, 0) % world_size` with `all_to_all_single`: first the numbers of pairs, then the pairs. Without a group, or with one rank, nothing is sent.
-- [ ] A window closes at the first `add` after which it holds at least `window_pairs` pairs over all ranks. All pairs of that call belong to it. Every rank learns the total from an `all_reduce`, so all close it together.
-- [ ] The owner of a user keeps the window's distinct pairs, and the window in which each user was first seen, in an `int32` tensor of `slots` entries addressed by a second mix of the user. Users who share a slot share the earlier window, so a collision can hide a new account but never invent one. The docstring says to have at least eight slots per user a rank owns.
-- [ ] On closing, owners send (item, users, young) to rank `_mix(item, 1) % world_size`, which adds them up. The score is `surprise(young, max(users * Y / U, FLOOR))`, with `Y` and `U` summed over all items and ranks, and 0 if `young` is not above that. Each rank then shares its `keep` best rows above 0, and the best `keep` of all are returned.
-- [ ] Rows that score 0 are therefore missing from the result, so `choose_threshold` must read missing entries as zeros: if there are fewer entries than the allowance, the threshold is 0, also if there are none. This replaces its rule that the lowest score is the threshold when all entries fit, and its error for an empty period. An allowance below 1 still gives `None`. The guard and the benchmark both call this one function. Popularity and surge do not change, because replay keeps rows that score 0. Update the two tests that hold the old rule, `test_threshold_is_the_lowest_score_if_all_entries_fit` and the last case of `test_scores_must_be_complete`.
-- [ ] Refuse users and rows of different lengths, floating point values and negative IDs with `ValueError`.
-- [ ] Write the failing tests:
+- [x] `add` is a collective call. It first shares an error flag, as `combine` does. Move `_raise_if_any_failed` and `_gather` out of `sync.py`'s private names if both need them.
+- [x] Each pair goes to rank `_mix(user, 0) % world_size` with `all_to_all_single`: first the numbers of pairs, then the pairs. Without a group, or with one rank, nothing is sent.
+- [x] A window closes at the first `add` after which it holds at least `window_pairs` pairs over all ranks. All pairs of that call belong to it. Every rank learns the total from an `all_reduce`, so all close it together.
+- [x] The owner of a user keeps the window's distinct pairs, and the window in which each user was first seen, in an `int32` tensor of `slots` entries addressed by a second mix of the user. Users who share a slot share the earlier window, so a collision can hide a new account but never invent one. The docstring says to have at least eight slots per user a rank owns.
+- [x] On closing, owners send (item, users, young) to rank `_mix(item, 1) % world_size`, which adds them up. The score is `surprise(young, max(users * Y / U, FLOOR))`, with `Y` and `U` summed over all items and ranks, and 0 if `young` is not above that. Each rank then shares its `keep` best rows above 0, and the best `keep` of all are returned.
+- [x] Rows that score 0 are therefore missing from the result, so `choose_threshold` must read missing entries as zeros: if there are fewer entries than the allowance, the threshold is 0, also if there are none. This replaces its rule that the lowest score is the threshold when all entries fit, and its error for an empty period. An allowance below 1 still gives `None`. The guard and the benchmark both call this one function. Popularity and surge do not change, because replay keeps rows that score 0. Update the two tests that hold the old rule, `test_threshold_is_the_lowest_score_if_all_entries_fit` and the last case of `test_scores_must_be_complete`.
+- [x] Refuse users and rows of different lengths, floating point values and negative IDs with `ValueError`.
+- [x] Write the failing tests:
 
 ```python
 def test_counts_match_a_plain_python_version(): ...  # random pairs, several windows
@@ -148,8 +148,8 @@ def test_threshold_is_zero_if_entries_do_not_fill_the_allowance(): ...  # none, 
 def test_threshold_does_not_depend_on_whether_zeros_are_kept(): ...
 ```
 
-- [ ] Verify: 49,152 pairs in 24 calls, with 50,000 items, take under 1 second in one process.
-- [ ] Commit: `Count new accounts per item across ranks`
+- [x] Verify: 49,152 pairs in 24 calls, with 50,000 items, take under 1 second in one process.
+- [x] Commit: `Count new accounts per item across ranks`
 
 ### Task 3: The detector and `record_pairs`
 
