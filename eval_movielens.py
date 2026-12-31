@@ -16,7 +16,7 @@ from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt
 from embedguard.guard import EmbedGuard
 from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
-from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.experimental.detectors.embedding_drift import EmbeddingDriftDetector
 from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 from embedguard.experimental.detectors.temporal_access import TemporalAccessDetector
 

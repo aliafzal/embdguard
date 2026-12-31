@@ -34,13 +34,13 @@
 
 **Files:** Move `src/embedguard/detectors/embedding_drift.py` to `src/embedguard/experimental/detectors/embedding_drift.py`; Modify `README.md`, `demo.py`, `eval_movielens.py`, `docs/ROADMAP.md`; Test `tests/test_package.py`, `tests/test_new_detectors.py`, `tests/test_sharded_guard.py`
 
-- [ ] Add `embedding_drift` to the detectors in `test_unvalidated_parts_live_in_experimental` first, and see it fail.
-- [ ] Move the file with `git mv`. Change only imports. Leave no alias behind: there are no users to keep compatible.
-- [ ] README: move the row to the table under "Experimental", with "Not validated" as for the others. Correct the list of what is refused on sharded models, and the project structure.
-- [ ] `notebooks/validate_movielens.ipynb` and `kaggle/embdguard-movielens.ipynb` import the old path. Both are broken already, because they also import `embedguard.evaluation`, which was removed. Say so in the pull request, and do not change them.
-- [ ] Expected: `grep -rn "embedguard.detectors.embedding_drift" --include=*.py .` finds nothing.
-- [ ] Verify: `pytest tests/ -rs` passes, with as many tests as before.
-- [ ] Commit: `Move the drift detector to experimental`
+- [x] Add `embedding_drift` to the detectors in `test_unvalidated_parts_live_in_experimental` first, and see it fail.
+- [x] Move the file with `git mv`. Change only imports. Leave no alias behind: there are no users to keep compatible.
+- [x] README: move the row to the table under "Experimental", with "Not validated" as for the others. Correct the list of what is refused on sharded models, and the project structure.
+- [x] `notebooks/validate_movielens.ipynb` and `kaggle/embdguard-movielens.ipynb` import the old path. Both are broken already, because they also import `embedguard.evaluation`, which was removed. Say so in the pull request, and do not change them.
+- [x] Expected: `grep -rn "embedguard.detectors.embedding_drift" --include=*.py .` finds nothing.
+- [x] Verify: `pytest tests/ -rs` passes, with as many tests as before.
+- [x] Commit: `Move the drift detector to experimental`
 
 ### Task 2: Let the sharded tests run on GPUs
 
