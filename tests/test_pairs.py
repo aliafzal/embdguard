@@ -13,7 +13,7 @@ import torch.distributed as dist
 from embedguard.benchmark.replay import Surge
 from embedguard.pairs import FLOOR, NewAccounts, surprise
 
-from tests.sharded import expect, expect_error, run_ranks
+from tests.sharded import expect, expect_error, near, run_ranks
 
 
 def random_batches(n=60, seed=0):
@@ -221,6 +221,10 @@ def check_ranks_agree_with_one_process(rank):
         settings = dict(window_pairs=100, age=3, keep=keep)
         alone = feed(NewAccounts(**settings), batches)
         assert len(alone) > 6, "too few windows closed"
+        alone = [
+            (index, n_pairs, [(row, near(score), *counts) for row, score, *counts in rows])
+            for index, n_pairs, rows in alone
+        ]
         together = NewAccounts(**settings, group=dist.group.WORLD)
         expect(feed(together, deal(batches, rank)), alone, f"keep={keep}")
 

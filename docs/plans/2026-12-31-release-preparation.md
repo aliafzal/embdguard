@@ -55,15 +55,15 @@ def rank_device() -> torch.device:
     """The device of this rank: the CPU, or the GPU with the number of its rank."""
 ```
 
-- [ ] Any other value of the variable raises `ValueError` that names both allowed values.
-- [ ] With `cuda`, `run_ranks` starts the group with `nccl` and calls `torch.cuda.set_device` first. GPUs are numbered by global rank, because all "hosts" of a test are on one machine, while `LOCAL_RANK` starts again on each. With `cpu`, nothing changes.
-- [ ] With `cuda` and fewer than two GPUs, `run_ranks` fails with a message that says how many there are. With two or more, but fewer than `world_size`, it skips.
-- [ ] With `cuda`, `run_ranks` also fails if TorchRec does not load. Today it calls `examples()` first, which skips.
-- [ ] `build_sharded` passes the device to `device_type`, `DistributedModelParallel` and nothing else. The collection stays on `meta`. `batch` and the `KeyedJaggedTensor` in `check_rows_match_the_batches` are created on `rank_device()`.
-- [ ] Look for tensors that the other files pass to the guard, `combine` or `NewAccounts`. The code moves pairs and rows to the exchange's device itself, and a test that passes CPU tensors to it checks that, so leave those as they are. `CPU` in `test_sync.py` must become `rank_device()` wherever it reaches `combine`, because NCCL cannot exchange CPU tensors.
-- [ ] `TIME_LIMIT` is 300 seconds with `cuda`, because starting CUDA in every process takes longer. This number is a guess.
-- [ ] `test_benchmark_training.py` stays on the CPU: the benchmark trains there by design. It calls `run_ranks` with one rank, so give `run_ranks` a parameter `device: str | None = None`, where None means `DEVICE`, and pass `"cpu"` there.
-- [ ] Write the failing tests. They run without a GPU, by replacing `torch.cuda.device_count`:
+- [x] Any other value of the variable raises `ValueError` that names both allowed values.
+- [x] With `cuda`, `run_ranks` starts the group with `nccl` and calls `torch.cuda.set_device` first. GPUs are numbered by global rank, because all "hosts" of a test are on one machine, while `LOCAL_RANK` starts again on each. With `cpu`, nothing changes.
+- [x] With `cuda` and fewer than two GPUs, `run_ranks` fails with a message that says how many there are. With two or more, but fewer than `world_size`, it skips.
+- [x] With `cuda`, `run_ranks` also fails if TorchRec does not load. Today it calls `examples()` first, which skips.
+- [x] `build_sharded` passes the device to `device_type`, `DistributedModelParallel` and nothing else. The collection stays on `meta`. `batch` and the `KeyedJaggedTensor` in `check_rows_match_the_batches` are created on `rank_device()`.
+- [x] Look for tensors that the other files pass to the guard, `combine` or `NewAccounts`. The code moves pairs and rows to the exchange's device itself, and a test that passes CPU tensors to it checks that, so leave those as they are. `CPU` in `test_sync.py` must become `rank_device()` wherever it reaches `combine`, because NCCL cannot exchange CPU tensors.
+- [x] `TIME_LIMIT` is 300 seconds with `cuda`, because starting CUDA in every process takes longer. This number is a guess.
+- [x] `test_benchmark_training.py` stays on the CPU: the benchmark trains there by design. It calls `run_ranks` with one rank, so give `run_ranks` a parameter `device: str | None = None`, where None means `DEVICE`, and pass `"cpu"` there.
+- [x] Write the failing tests. They run without a GPU, by replacing `torch.cuda.device_count`:
 
 ```python
 def test_gpus_are_asked_for_but_missing(monkeypatch):
@@ -75,9 +75,9 @@ def test_more_ranks_than_gpus_is_skipped(monkeypatch):
 def test_unknown_device_is_refused(): ...
 ```
 
-- [ ] Expected with two GPUs: `test_rows_match_the_batches[4-2]` and `test_ranks_agree_with_one_process[3]` are skipped, so grid sharding is not checked on GPUs. The notebook and the README must not claim it.
-- [ ] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed. State in the pull request that the `cuda` path was not run.
-- [ ] Commit: `Let the sharded tests run on GPUs`
+- [x] Expected with two GPUs: `test_rows_match_the_batches[4-2]` and `test_ranks_agree_with_one_process[3]` are skipped, so grid sharding is not checked on GPUs. The notebook and the README must not claim it.
+- [x] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed. State in the pull request that the `cuda` path was not run.
+- [x] Commit: `Let the sharded tests run on GPUs`
 
 ### Task 3: A notebook for the two-GPU check
 

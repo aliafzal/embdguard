@@ -16,7 +16,7 @@ from embedguard.benchmark.scoring import Scores, choose_threshold
 from embedguard.detectors.new_accounts import NewAccountDetector
 from embedguard.pairs import NewAccounts
 
-from tests.sharded import build_sharded, expect, expect_error, run_ranks
+from tests.sharded import build_sharded, expect, expect_error, near, run_ranks
 
 WINDOW = 200
 TARGET = 77  # t_item_id has 100 rows, and traffic() uses the first 70
@@ -278,10 +278,10 @@ def check_all_ranks_raise_the_same_alerts(rank):
                     *(small_traffic(w, r, target=w == 6) for r in range(2))
                 )))
                 expected += alone.check(w + 1, {}, None)
-            expect(detector.threshold, alone.threshold, f"{sharding}: the threshold")
+            expect(detector.threshold, near(alone.threshold), f"{sharding}: the threshold")
             expect(
                 [(a.step, a.message, a.details) for a in alerts],
-                [(a.step, a.message, a.details) for a in expected],
+                [(a.step, a.message, near(a.details)) for a in expected],
                 f"{sharding}, threshold {threshold}: alerts",
             )
 

@@ -1,4 +1,8 @@
-"""Helpers for tests on sharded models: several processes on this machine, over gloo."""
+"""Helpers for tests on sharded models: several processes on this machine.
+
+They run on the CPU over gloo. With EMBEDGUARD_TEST_DEVICE=cuda, each rank has a GPU of its
+own and they use NCCL.
+"""
 import os
 import sys
 import tempfile
@@ -13,21 +17,57 @@ import torch.multiprocessing as mp
 from tests.helpers import examples
 
 ROWS = {"t_a": 11, "t_b": 13}  # not divisible by the number of ranks, on purpose
-TIME_LIMIT = 90  # seconds
 
 
-def run_ranks(fn, world_size, ranks_per_host):
+def _check_device(device, source):
+    if device not in ("cpu", "cuda"):
+        raise ValueError(f"{source} is {device!r}, but must be 'cpu' or 'cuda'")
+
+
+DEVICE = os.environ.get("EMBEDGUARD_TEST_DEVICE", "cpu")
+_check_device(DEVICE, "EMBEDGUARD_TEST_DEVICE")
+# Seconds. Every process has to start CUDA, which takes longer. How much longer is a guess.
+TIME_LIMIT = 300 if DEVICE == "cuda" else 90
+
+
+def rank_device() -> torch.device:
+    """The device of this rank: the CPU, or the GPU with the number of its rank."""
+    # Not LOCAL_RANK, which starts again on each "host", while all of them share this machine
+    if DEVICE == "cuda":
+        return torch.device("cuda", int(os.environ["RANK"]))
+    return torch.device("cpu")
+
+
+def near(value):
+    """What a number, or a dict of numbers, computed on the CPU must equal on this rank's device.
+
+    On the CPU that is the value itself. A GPU may round logarithms differently.
+    """
+    return pytest.approx(value, rel=1e-9) if DEVICE == "cuda" else value
+
+
+def run_ranks(fn, world_size, ranks_per_host, device=None):
     """Call fn(rank) in `world_size` new processes, acting as hosts of `ranks_per_host` each.
 
     Fails the test if a rank fails, or if the ranks are not done within TIME_LIMIT.
     `fn` must be a module-level function, because the new processes import it.
+    `device` is "cpu" or "cuda", and DEVICE if it is None.
+
+    With "cuda", the test fails if there are fewer than two GPUs or TorchRec does not load,
+    so that a check that could not run never looks like one that passed. It is skipped if it
+    needs more ranks than there are GPUs.
     """
-    examples()  # skips the test if TorchRec does not load
+    device = DEVICE if device is None else device
+    _check_device(device, "device")
+    if device == "cuda":
+        _require_gpus(world_size)
+    else:
+        examples()  # skips the test if TorchRec does not load
     with tempfile.TemporaryDirectory() as folder:
         deadline = time.monotonic() + TIME_LIMIT
         ranks = mp.spawn(
             _run_rank,
-            args=(fn, world_size, ranks_per_host, os.path.join(folder, "store")),
+            args=(fn, world_size, ranks_per_host, os.path.join(folder, "store"), device),
             nprocs=world_size,
             join=False,
         )
@@ -43,17 +83,40 @@ def run_ranks(fn, world_size, ranks_per_host):
                 process.join()
 
 
-def _run_rank(rank, fn, world_size, ranks_per_host, store):
+def _require_gpus(world_size):
+    n_gpus = torch.cuda.device_count()
+    if n_gpus < 2:
+        pytest.fail(f"The tests should run on GPUs and need two, but this machine has {n_gpus}.")
+    try:
+        examples()
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"The tests should run on GPUs, but TorchRec does not load: {skipped}")
+    if n_gpus < world_size:
+        # NCCL is not expected to allow two ranks on one GPU
+        pytest.skip(f"needs a GPU for each of its {world_size} ranks, and there are {n_gpus} GPUs")
+
+
+def _join_group(rank, world_size, ranks_per_host, store, device):
+    """Make this process rank `rank`, on `device`."""
+    global DEVICE
+    DEVICE = device
     os.environ.update(
         RANK=str(rank),
         WORLD_SIZE=str(world_size),
         LOCAL_RANK=str(rank % ranks_per_host),
         LOCAL_WORLD_SIZE=str(ranks_per_host),
     )
-    torch.set_num_threads(1)
+    if device == "cuda":
+        torch.cuda.set_device(rank_device())
     dist.init_process_group(
-        "gloo", init_method=f"file://{store}", rank=rank, world_size=world_size
+        "nccl" if device == "cuda" else "gloo",
+        init_method=f"file://{store}", rank=rank, world_size=world_size,
     )
+
+
+def _run_rank(rank, fn, world_size, ranks_per_host, store, device):
+    torch.set_num_threads(1)
+    _join_group(rank, world_size, ranks_per_host, store, device)
     fn(rank)
     dist.destroy_process_group()
     # Leave without shutting Python down. A gloo thread may still be freeing a tensor, and
@@ -119,12 +182,12 @@ def build_sharded(sharding, kernel="dense", features=None, feature_processed=Fal
         sharder=sharder,
         local_size=ranks_per_host,
         world_size=world_size,
-        device_type="cpu",
+        device_type=rank_device().type,
     )
     return DistributedModelParallel(
         torch.nn.Sequential(collection),
         env=ShardingEnv.from_process_group(dist.group.WORLD),
-        device=torch.device("cpu"),
+        device=rank_device(),
         plan=ShardingPlan({"0": plan}),
         sharders=[sharder],
     )
@@ -134,8 +197,8 @@ def batch(f0, f1=()):
     """Two bags per feature: all the feature's rows, then none."""
     return examples().KeyedJaggedTensor(
         keys=["f0", "f1"],
-        values=torch.tensor([*f0, *f1], dtype=torch.long),
-        lengths=torch.tensor([len(f0), 0, len(f1), 0]),
+        values=torch.tensor([*f0, *f1], dtype=torch.long, device=rank_device()),
+        lengths=torch.tensor([len(f0), 0, len(f1), 0], device=rank_device()),
     )
 
 
