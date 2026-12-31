@@ -17,6 +17,7 @@ from torchrec.distributed.types import ShardingEnv, ShardingPlan
 
 from embedguard import EmbedGuard
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.new_accounts import NewAccountDetector
 from embedguard.examples import TwoTower, TwoTowerTrainTask, build_ebc, make_kjt
 
 N_USERS, N_ITEMS, BATCH_SIZE, STEPS = 500, 1000, 64, 30
@@ -65,6 +66,9 @@ def main() -> None:
     # Create the guard on every rank, after sharding
     guard = EmbedGuard(model)
     guard.add_detector(AccessFrequencyDetector())
+    # Windows this short only suit so short a run. Leave out these settings in real training,
+    # or set window_pairs to about a day of positives. Then the detector finds its own threshold.
+    guard.add_detector(NewAccountDetector("t_item_id", threshold=10.0, window_pairs=200, age=5))
 
     n_alerts = 0
     for _ in range(STEPS):
@@ -77,6 +81,9 @@ def main() -> None:
         loss.backward()
         optimizer.step()
 
+        # The pairs of user and item that this batch was trained on as positives, on every rank
+        positive = labels == 1
+        guard.record_pairs("t_item_id", users[positive], items[positive])
         n_alerts += len(guard.step())  # on every rank, and all get the same alerts
 
     guard.detach()

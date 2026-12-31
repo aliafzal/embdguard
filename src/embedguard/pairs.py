@@ -77,9 +77,9 @@ class NewAccounts:
         for name, value in settings.items():
             if value < 1:
                 raise ValueError(f"{name} must be at least 1, got {value}")
-        self._window_pairs = window_pairs
-        self._age = age
-        self._keep = keep
+        self.window_pairs = window_pairs
+        self.age = age
+        self.keep = keep
         self._group = group
         self._n_ranks = 1 if group is None else dist.get_world_size(group)
         self._device = torch.device("cpu") if group is None else exchange_device(group)
@@ -92,7 +92,7 @@ class NewAccounts:
     @property
     def warm(self) -> bool:
         """Whether at least `age` windows are closed. Before that, every user looks new."""
-        return self._n_closed >= self._age
+        return self._n_closed >= self.age
 
     def add(
         self, users: torch.Tensor, rows: torch.Tensor, error: str | None = None
@@ -113,7 +113,7 @@ class NewAccounts:
                 owner = mix(pairs[:, 0], 0) % self._n_ranks
         self._pairs.append(self._send(pairs, owner))
         self._n_pairs += int(self._sum(torch.tensor([len(pairs)], device=self._device)))
-        return self._close() if self._n_pairs >= self._window_pairs else None
+        return self._close() if self._n_pairs >= self.window_pairs else None
 
     def _close(self) -> ItemScores:
         with self._raising_on_all_ranks():
@@ -128,13 +128,13 @@ class NewAccounts:
         def best(rows, numbers):  # `rows` in ascending order
             users, young = numbers.unbind(1)
             scores = surprise(young, (users.double() * n_young / n_users).clamp(min=FLOOR))
-            order = scores.argsort(descending=True, stable=True)[:self._keep]
+            order = scores.argsort(descending=True, stable=True)[:self.keep]
             order = order[scores[order] > 0]
             return rows[order], scores[order], users[order], young[order]
 
         found = best(rows, numbers)
         if self._n_ranks > 1:
-            mine = numbers.new_full((self._keep, 3), -1)
+            mine = numbers.new_full((self.keep, 3), -1)
             mine[:len(found[0])] = torch.stack([found[0], found[2], found[3]], 1)
             every = gather(mine, self._group).flatten(0, 1)
             every = every[every[:, 0] >= 0]
@@ -156,7 +156,7 @@ class NewAccounts:
 
         slot = mix(users, 1) % len(self._first)
         first = self._first[slot].clamp(max=self._n_closed)  # now, if never seen before
-        young = first > self._n_closed - self._age
+        young = first > self._n_closed - self.age
         self._first[slot] = first
         return torch.stack([
             rows,

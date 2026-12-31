@@ -1,5 +1,4 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
-import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -16,7 +15,7 @@ from embedguard.observe import (
 )
 from embedguard.pairs import checked_pairs
 from embedguard.stats import StatAccumulator
-from embedguard.sync import TableTotals, combine, exchange_device
+from embedguard.sync import TableTotals, combine, exchange_device, warn_on_rank_zero
 from embedguard.log import JSONLLogger
 
 # Statistics that are lists with one entry per row, not one number per step
@@ -564,11 +563,7 @@ class EmbedGuard:
         return stats
 
     def _warn_about_missed_rows(self, totals: dict[str, TableTotals]) -> None:
-        """Warn once per table that detectors do not see all of its rows.
-
-        Only global rank 0 shows the warning. If the user turned warnings into errors, all
-        ranks raise it, because raising on one would leave the others waiting for it.
-        """
+        """Warn once per table that detectors do not see all of its rows."""
         missed = {
             table: total.missed_at_most
             for table, total in totals.items()
@@ -584,12 +579,7 @@ class EmbedGuard:
             "rows left out are normal. Raise top_k to see more rows. The statistic "
             "missed_at_most keeps track of this at every check."
         )
-        if dist.get_rank() == 0:
-            warnings.warn(message, stacklevel=4)
-        else:
-            # Hides a warning, but still raises it if it is an error
-            with warnings.catch_warnings(record=True):
-                warnings.warn(message, stacklevel=4)
+        warn_on_rank_zero(message, stacklevel=4)
 
     def run_detector(self, detector) -> list:
         """Run a specific detector immediately (outside normal schedule).

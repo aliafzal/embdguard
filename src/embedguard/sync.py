@@ -1,4 +1,5 @@
 """Combine the lookups that each rank of a sharded model recorded."""
+import warnings
 from dataclasses import dataclass
 
 import torch
@@ -140,6 +141,20 @@ def gather(tensor: torch.Tensor, group: ProcessGroup) -> torch.Tensor:
     parts = [torch.empty_like(tensor) for _ in range(dist.get_world_size(group))]
     dist.all_gather(parts, tensor, group=group)
     return torch.stack(parts)
+
+
+def warn_on_rank_zero(message: str, stacklevel: int) -> None:
+    """Show a warning on global rank 0 only. All ranks must call this.
+
+    If the user turned warnings into errors, all ranks raise it, because raising on one would
+    leave the others waiting for it. Without a process group, every process shows it.
+    """
+    if not dist.is_initialized() or dist.get_rank() == 0:
+        warnings.warn(message, stacklevel=stacklevel + 1)
+    else:
+        # Hides a warning, but still raises it if it is an error
+        with warnings.catch_warnings(record=True):
+            warnings.warn(message, stacklevel=stacklevel + 1)
 
 
 def raise_if_any_failed(error: str | None, group: ProcessGroup, device: torch.device) -> None:
