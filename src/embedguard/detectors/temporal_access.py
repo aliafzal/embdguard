@@ -50,10 +50,10 @@ class TemporalAccessDetector(BaseDetector):
             if self._tables and table_name not in self._tables:
                 continue
 
-            # One list per step that looked up the table since the last check. A row or
-            # signal that shows up in several of them is reported once, at its highest.
+            # One list per unseen step that looked up the table. A row or signal that
+            # shows up in several of them is reported once, at its highest score.
             highest: dict[tuple, Alert] = {}
-            for ids in acc.since_check("accessed_ids"):
+            for ids in acc.unread("accessed_ids", self):
                 for alert in self._check_ids(step, table_name, ids):
                     key = (alert.details["signal"], alert.details.get("row_id"))
                     if key not in highest or _score(alert) > _score(highest[key]):

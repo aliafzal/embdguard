@@ -225,6 +225,42 @@ def test_overlap_between_checks_is_reported(collection):
     assert [a.details["signal"] for a in alerts] == ["jaccard"]
 
 
+def test_a_detector_run_by_hand_sees_each_lookup_once(collection):
+    frequency, temporal = AccessFrequencyDetector(), TemporalAccessDetector()
+    with EmbedGuard(collection, check_interval=4) as guard:
+        for row in [1, 2, 3, 4, 5]:
+            look_up(collection, f0=[row]).backward()
+            guard.step()
+            for detector in (frequency, temporal):
+                guard.run_detector(detector)
+                guard.run_detector(detector)
+    assert frequency._access_counts["t"] == {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
+    assert list(temporal._top_k_history["t"]) == [{1}, {2}, {3}, {4}, {5}]
+
+
+def test_running_a_registered_detector_by_hand_neither_repeats_nor_takes_lookups(collection):
+    by_hand, scheduled = AccessFrequencyDetector(), AccessFrequencyDetector()
+    with EmbedGuard(collection, check_interval=4) as guard:
+        guard.add_detector(by_hand).add_detector(scheduled)
+        for step, row in enumerate([1, 2, 3, 4], start=1):
+            look_up(collection, f0=[row]).backward()
+            guard.step()
+            if step == 2:
+                guard.run_detector(by_hand)
+                assert by_hand._access_counts["t"] == {1: 1, 2: 1}
+                assert "t" not in scheduled._access_counts
+    assert by_hand._access_counts["t"] == {1: 1, 2: 1, 3: 1, 4: 1}
+    assert scheduled._access_counts["t"] == {1: 1, 2: 1, 3: 1, 4: 1}
+
+
+def test_a_check_reports_the_highest_score(collection):
+    temporal = TemporalAccessDetector(jaccard_threshold=0.2, min_steps=1)
+    with EmbedGuard(collection, check_interval=4) as guard:
+        guard.add_detector(temporal)
+        alerts = train(collection, guard, [[1, 2, 3], [1, 2, 4], [1, 2, 4], [1, 2, 5]])
+    assert [a.details["jaccard"] for a in alerts] == [1.0]
+
+
 def test_reusing_the_batch_buffer_does_not_change_a_record(collection, observer):
     def batch(rows):
         return examples().KeyedJaggedTensor(

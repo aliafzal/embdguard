@@ -169,7 +169,7 @@ class EmbedGuard:
         for hooks in self._hooks_list:
             for table, stats in hooks.collect().items():
                 step_stats[table].update(stats)
-        # Keep every step's lookups until the detectors have run
+        # Keep every step's lookups until the next scheduled check has run
         checked_last_step = (self._step_count - 1) % self._check_interval == 0
         for table, stats in step_stats.items():
             self._table_stats[table].push(stats, continues=not checked_last_step)
@@ -212,7 +212,11 @@ class EmbedGuard:
         return alerts
 
     def run_detector(self, detector) -> list:
-        """Run a specific detector immediately (outside normal schedule)."""
+        """Run a specific detector immediately (outside normal schedule).
+
+        The built-in access detectors get the lookups since the last scheduled check
+        that they have not had yet. Other detectors still get those lookups too.
+        """
         return detector.check(self._step_count, self._table_stats, self._model)
 
     def get_stats(self, table_name: str) -> StatAccumulator:

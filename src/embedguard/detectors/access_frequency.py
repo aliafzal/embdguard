@@ -39,8 +39,8 @@ class AccessFrequencyDetector(BaseDetector):
             if self._tables and table_name not in self._tables:
                 continue
 
-            # One list per step that looked up the table since the last check
-            steps = acc.since_check("accessed_ids")
+            # One list per unseen step that looked up the table
+            steps = acc.unread("accessed_ids", self)
             if not steps:
                 continue
 
