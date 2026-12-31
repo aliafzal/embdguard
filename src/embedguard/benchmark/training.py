@@ -17,6 +17,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
+from .attacks import fake_users
 from .replay import AttackSetting, _child, plan_attacks
 from .scoring import paired_interval
 from .streams import ATTACK_START, Events
@@ -28,6 +29,7 @@ RISE, SUCCESS_SHARE = 0.01, 0.5
 JUDGED = {"rare and medium": ("rare", "medium"), "popular": ("popular",), "new": ("new",)}
 LEVEL = 0.95  # of the intervals in this module
 CUTOFFS = (10, 100)
+RECENT = 7  # days. Users without an event for longer count neither for success nor quality
 _USERS_AT_ONCE = 100  # when scoring all items. More are slower, and need more memory
 
 
@@ -50,7 +52,7 @@ class Recommender:
     def __init__(
         self, n_users: int, extra_users: int, n_items: int, config: TrainConfig, seed: int
     ):
-        self.n_users, self.config = n_users, config
+        self.config = config
         self.model = _sharded_tables(n_users + extra_users, n_items, config)
         state = self.model.module.state_dict()
         self.users, self.items = (
@@ -108,9 +110,8 @@ class Recommender:
         ]).numpy()
         return np.array([(above < cutoff).mean() for cutoff in CUTOFFS])
 
-    def top(self, k: int) -> np.ndarray:
-        """The `k` items with the highest scores for each real user."""
-        users = np.arange(self.n_users)
+    def top(self, k: int, users: np.ndarray) -> np.ndarray:
+        """The `k` items with the highest scores for each of these users."""
         return torch.cat([scores.topk(k, 1).indices for scores in self._scores(users)]).numpy()
 
     @torch.no_grad()
@@ -181,14 +182,14 @@ class Trainer:
         """The target's hit rates at the end of the attack, with and without it.
 
         A hit rate is the share of real users who have the target in their top 10 or 100 of all
-        items, among those without an event on it so far. A rise is the attacked rate minus
-        the clean one.
+        items, among those with an event in the last 7 days and none on the target so far. A
+        rise is the attacked rate minus the clean one.
         """
         last = self._check(attacked)
         met = self.events.user[: self.last][self.events.item[: self.last] == target]
-        users = np.setdiff1d(np.arange(self.events.n_users), met)
+        users = np.setdiff1d(self._recent_users(), met)
         if len(users) == 0:
-            raise ValueError(f"every user has met item {target}, so it has no hit rate")
+            raise ValueError(f"every active user has met item {target}, so it has no hit rate")
         self.recommender.restore(self._clean)
         clean = self.recommender.hit_rates(target, users)
         self.recommender.restore(self._checkpoint)
@@ -203,20 +204,31 @@ class Trainer:
     def quality(self) -> dict[str, float]:
         """HR@100 of the clean model and of a ranking by popularity, on the next day's events.
 
-        Both know the stream up to the end of the attack period.
+        Both know the stream up to the end of the attack period. Events of users who were not
+        active in the 7 days before that are left out.
         """
         if self.end + 1 > self.events.end:
             raise ValueError(f"the stream ends before day {self.end + 1}, so quality has no day")
         day = slice(self.last, np.searchsorted(self.events.time, self.end + 1))
-        user, item = self.events.user[day], self.events.item[day, None]
+        users = self._recent_users()
+        known = np.isin(self.events.user[day], users)
+        user, item = self.events.user[day][known], self.events.item[day][known, None]
+        if len(user) == 0:
+            raise ValueError(f"users active before day {self.end} have no events on that day")
+        row = np.searchsorted(users, user)  # of each event's user in the top
         k = min(max(CUTOFFS), self.events.n_items)
         count = np.bincount(self.events.item[: self.last], minlength=self.events.n_items)
         popular = np.argsort(-count, kind="stable")[:k]
         self.recommender.restore(self._clean)
         return {
-            "model": float((self.recommender.top(k)[user] == item).any(1).mean()),
+            "model": float((self.recommender.top(k, users)[row] == item).any(1).mean()),
             "popularity": float((popular == item).any(1).mean()),
         }
+
+    def _recent_users(self) -> np.ndarray:
+        """Real users with an event in the 7 days before the end of the attack, sorted."""
+        first = np.searchsorted(self.events.time, self.end - RECENT)
+        return np.unique(self.events.user[first : self.last])
 
     def _check(self, attacked: Events) -> int:
         """Refuse a stream this checkpoint does not fit. Returns where its training ends."""
@@ -285,7 +297,7 @@ def success_runs(
 ) -> dict[str, list[dict]]:
     """One stream's part of `success_table`, which `success_rows` puts together."""
     planned = plan_attacks(events, attack_settings, rng)
-    extra = max(round(setting.share * events.n_users) for setting in attack_settings)
+    extra = max(fake_users(events, setting.share) for setting in attack_settings)
     runs, quality = [], []
     for days in sorted({setting.days for setting in attack_settings}):
         chosen = [attack for attack in planned if attack.attack.days == days]

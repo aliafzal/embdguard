@@ -22,6 +22,11 @@ def small():
     return synthetic(SMALL, seed=0)
 
 
+@pytest.fixture(scope="module")
+def default_without_arrivals():
+    return synthetic(SyntheticConfig(arrivals=0), seed=0)
+
+
 def make_events(time, item, n_items, released=None):
     """Events of one user with these times and items. By default, all items are there on day 0."""
     time, item = np.asarray(time, dtype=float), np.asarray(item)
@@ -29,7 +34,7 @@ def make_events(time, item, n_items, released=None):
     np.minimum.at(first_seen, item, time)
     zeros = np.zeros(len(item), dtype=int)
     released = np.zeros(n_items) if released is None else np.asarray(released, dtype=float)
-    return Events(time, zeros, item, zeros, 1, n_items, released, first_seen, 60.0)
+    return Events(time, zeros, item, zeros, 1, n_items, released, first_seen, 60.0, 1)
 
 
 def daily_counts(events, n_days):
@@ -56,8 +61,8 @@ def test_times_are_sorted_and_inside_the_stream(small):
 
 
 def test_ids_are_in_range(small):
-    assert (small.n_users, small.n_items) == (SMALL.users, SMALL.items)
-    for ids, n in ((small.user, SMALL.users), (small.item, SMALL.items), (small.negative, SMALL.items)):
+    assert (small.active_users, small.n_items) == (SMALL.users, SMALL.items)
+    for ids, n in ((small.user, small.n_users), (small.item, SMALL.items), (small.negative, SMALL.items)):
         assert len(ids) == len(small.time)
         assert ids.min() >= 0 and ids.max() < n
 
@@ -129,6 +134,48 @@ def test_first_seen_is_the_first_positive_event(small):
         times = small.time[small.item == item]
         assert small.first_seen[item] == (times[0] if len(times) else np.inf)
     assert np.isinf(small.first_seen).any()
+
+
+def test_arrivals_change_only_the_users(default, default_without_arrivals):
+    for field in fields(Events):
+        same = np.array_equal(
+            getattr(default, field.name), getattr(default_without_arrivals, field.name)
+        )
+        assert same == (field.name not in ("user", "n_users")), field.name
+    # Before anyone has left, the users are the same too
+    assert (default.user == default_without_arrivals.user)[:1_000].mean() > 0.99
+
+
+def test_arrival_rate(default, default_without_arrivals):
+    assert SyntheticConfig().arrivals == 0.01
+    assert default.active_users == default_without_arrivals.active_users == 5_000
+    assert default_without_arrivals.n_users == 5_000
+    # 1% of 5,000 users on each of 80 days
+    assert default.n_users - 5_000 == pytest.approx(4_000, rel=0.05)
+    assert default.user.max() < default.n_users
+    # They arrive throughout. The first ten days are left out, because rare users come late anyway
+    ids, first = np.unique(default.user, return_index=True)
+    days = default.time[first[ids >= 5_000]]
+    early, late = ((days > 10) & (days < 40)).sum(), (days > 50).sum()
+    assert early == pytest.approx(late, rel=0.15)
+
+
+def test_account_that_ended_never_returns(default, default_without_arrivals):
+    person, account = default_without_arrivals.user, default.user
+    # Each account belongs to one person, whose tastes and activity it has
+    pairs = np.unique(np.column_stack([account, person]), axis=0)
+    assert len(pairs) == len(np.unique(account))
+    # In order of time, a person changes accounts once less than the number of accounts
+    order = np.argsort(person, kind="stable")
+    changes = np.diff(account[order]) != 0
+    assert changes.sum() == len(pairs) - 1  # one person's last account to the next one's first
+    assert len(pairs) > 7_000
+
+
+@pytest.mark.parametrize("arrivals", [-0.1, float("nan")])
+def test_impossible_arrivals_are_refused(arrivals):
+    with pytest.raises(ValueError, match="arrivals"):
+        synthetic(replace(SMALL, arrivals=arrivals), seed=0)
 
 
 def test_groups_follow_the_counts():

@@ -76,7 +76,7 @@ class Fixed:
 def test_lookups_of_both_tables():
     events = Events(
         np.array([0.0, 1.0]), np.array([5, 6]), np.array([1, 2]), np.array([3, 4]),
-        7, 5, np.zeros(5), np.zeros(5), 2.0,
+        7, 5, np.zeros(5), np.zeros(5), 2.0, 7,
     )
     assert item_lookups(events).tolist() == [1, 3, 2, 4]
     assert user_lookups(events).tolist() == [5, 5, 6, 6]
@@ -488,7 +488,16 @@ def test_one_day_attack_has_a_full_window():
     assert flag(scores, 0.0, 100) is not None and flag(scores, 0.0, 10) is None
 
 
-def test_user_table_reports_the_share_of_fake_users(small):
+def test_new_real_users_compete_with_fake_ones_for_first_seen(small):
+    rows = user_table(small, [FirstSeen()], [STRONG], SMALL_VIEW, np.random.default_rng(0))
+    row = next(row for row in rows if row["budget"] == 100)
+    assert row["real_users_flagged"] > 0
+    assert row["fakes_flagged"] < row["most_possible"]
+
+
+def test_user_table_reports_the_share_of_fake_users():
+    # Without new real users, which `FirstSeen` would flag too
+    small = [synthetic(replace(SMALL, arrivals=0), seed) for seed in range(2)]
     scorers = [FirstSeen(), Popularity(), Surge()]
     settings = [replace(STRONG, share=0.002), STRONG]
     rows = user_table(small, scorers, settings, SMALL_VIEW, np.random.default_rng(0))

@@ -37,7 +37,7 @@ def hand_made(time, user, item, n_users, n_items, released=None, end=10.0):
     released = np.zeros(n_items) if released is None else np.asarray(released, dtype=float)
     return Events(
         time, np.asarray(user), item, np.zeros(len(item), dtype=int),
-        n_users, n_items, released, first_seen, end,
+        n_users, n_items, released, first_seen, end, n_users,
     )
 
 
@@ -61,6 +61,18 @@ def test_target_gets_one_event_per_fake_user(stream, kind):
     new_users = list(range(stream.n_users, attacked.n_users))
     assert sorted(fakes["user"][fakes["item"] == TARGET]) == new_users
     assert np.unique(fakes["user"]).tolist() == new_users
+
+
+@pytest.mark.parametrize("arrivals", [0, 0.01, 0.05])
+def test_share_counts_active_users(arrivals):
+    config = SyntheticConfig(
+        items=2_000, days=10, events_per_day=5_000, surges=20, arrivals=arrivals
+    )
+    events = synthetic(config, seed=0)
+    assert (events.n_users > 5_000) == (arrivals > 0)
+    attacked, _, _ = run(events, attack(share=0.03))
+    assert attacked.n_users - events.n_users == 150
+    assert attacked.active_users == 5_000  # fake accounts are not among them
 
 
 @every_kind

@@ -45,6 +45,11 @@ def small_attack(share=0.05):
     return events, inject(events, Attack(target, ATTACK_START, share), rng())[0], target
 
 
+def recent_users(events):
+    """Users with an event in the 7 days before the end of the attack."""
+    return sorted(set(events.user[(events.time >= END - 7) & (events.time < END)].tolist()))
+
+
 def check_restart_equals_training_straight_through(rank):
     events, attacked, target = small_attack()
     trainer = Trainer(events, CONFIG, ATTACK_START, END, 100, seed=0)
@@ -63,7 +68,7 @@ def check_restart_equals_training_straight_through(rank):
     # The hit rates, worked out from a full ranking of these weights
     met = set(events.user[(events.item == target) & (events.time < END)].tolist())
     assert met, "the test needs a user who has met the target"
-    others = [user for user in range(events.n_users) if user not in met]
+    others = [user for user in recent_users(events) if user not in met]
     ranking = (straight.users[others] @ straight.items.T).argsort(1, descending=True)
     place = (ranking == target).nonzero()[:, 1].numpy()
     for cutoff in (10, 100):
@@ -152,7 +157,7 @@ def check_hit_rate_on_a_hand_made_model(rank):
         actual = recommender.hit_rates(target, np.arange(3)).tolist()
         expect(actual, rates, f"the item at rank {target + 1}")
     expect(recommender.hit_rates(0, np.arange(4)).tolist(), [0.75, 0.75], "user 3 included")
-    expect(recommender.top(2).tolist(), [[0, 1]] * 3 + [[199, 198]], "the top of real users")
+    expect(recommender.top(2, np.array([1, 3])).tolist(), [[0, 1], [199, 198]], "the top")
     recommender.items[5, 0] = float("nan")
     expect_error(ValueError, ["diverged"], lambda: recommender.hit_rates(0, np.arange(4)))
 
@@ -169,8 +174,9 @@ def check_model_beats_popularity_on_one_stream(rank):
 
     count = Counter(events.item[events.time < END].tolist())
     popular = {item for item, _ in sorted(count.items(), key=lambda x: (-x[1], x[0]))[:100]}
-    next_day = events.item[(events.time >= END) & (events.time < END + 1)].tolist()
-    expected = np.mean([item in popular for item in next_day])
+    next_day = (events.time >= END) & (events.time < END + 1)
+    next_day &= np.isin(events.user, recent_users(events))
+    expected = np.mean([item in popular for item in events.item[next_day].tolist()])
     assert abs(quality["popularity"] - expected) < 1e-12, "the popularity ranking"
     trainer.success(attacked, target)
     expect(trainer.quality(), quality, "the quality of the clean model after an attacked run")
@@ -190,7 +196,8 @@ def check_model_beats_popularity_on_one_stream(rank):
     def refused(stream, words):
         expect_error(ValueError, words, lambda: trainer.success(stream, target))
 
-    refused(inject(events, Attack(target, ATTACK_START, 0.2), rng())[0], ["2400", "2100"])
+    refused(inject(events, Attack(target, ATTACK_START, 0.2), rng())[0],
+            [str(events.n_users + 400), str(events.n_users + 100)])
     refused(inject(events, Attack(target, 10), rng())[0], ["before the checkpoint"])
     refused(inject(events, Attack(target, END, days=1), rng())[0], ["goes on"])
     late = Trainer(replace(events, end=END), CONFIG, ATTACK_START, END, 0, seed=0)
@@ -199,6 +206,31 @@ def check_model_beats_popularity_on_one_stream(rank):
 
 def test_model_beats_popularity_on_one_stream():
     run_ranks(check_model_beats_popularity_on_one_stream, 1, 1)
+
+
+def check_ended_accounts_do_not_count(rank):
+    events, attacked, target = small_attack()
+    recent = recent_users(events)
+    ended = np.setdiff1d(events.user[events.time < END - 7], recent)
+    assert len(ended) > 300, "the test needs accounts that have ended"
+    trainer = Trainer(events, CONFIG, ATTACK_START, END, 100, seed=0)
+    result, quality = trainer.success(attacked, target), trainer.quality()
+
+    # With these rows, every ended account would have the target near the top
+    users, items = trainer._clean[0][:2]
+    users[ended] = items[target]
+    expect(trainer.quality(), quality, "the quality with other rows for ended accounts")
+    clean = trainer.success(attacked, target)
+    for cutoff in (10, 100):
+        name = f"clean_hr{cutoff}"
+        expect(clean[name], result[name], f"{name} with other rows for ended accounts")
+
+    trainer.events = replace(events, user=np.where(events.time >= END, 1, 0))
+    expect_error(ValueError, ["no events"], trainer.quality)
+
+
+def test_ended_accounts_do_not_count_for_success():
+    run_ranks(check_ended_accounts_do_not_count, 1, 1)
 
 
 def check_success_table(rank):

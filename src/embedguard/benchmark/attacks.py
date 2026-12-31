@@ -20,7 +20,7 @@ BANDWAGON_POOL = 500
 class Attack:
     target: int
     start: float  # in days
-    share: float = 0.03  # fake users / real users
+    share: float = 0.03  # fake users / real users active at any time
     days: float = 7  # a whole number
     fillers: int | None = 30  # per fake user; None: as many as the median real user has events
     filler_kind: str = "proportional"  # one of FILLER_KINDS
@@ -74,6 +74,11 @@ def inject(
     return _merge(events, n_fake, time.ravel(), user.ravel(), item.ravel(), negative)
 
 
+def fake_users(events: Events, share: float) -> int:
+    """How many fake users a share stands for. Accounts that have ended do not count."""
+    return round(share * events.active_users)
+
+
 def _check(events: Events, attack: Attack) -> int:
     """Refuse settings that cannot be carried out. Returns the number of fake users."""
     if attack.filler_kind not in FILLER_KINDS:
@@ -89,9 +94,9 @@ def _check(events: Events, attack: Attack) -> int:
             f"an attack from day {attack.start} for {attack.days} days does not fit in a stream "
             f"from day 0 to {events.end}"
         )
-    n_fake = round(attack.share * events.n_users)
+    n_fake = fake_users(events, attack.share)
     if n_fake < 1:
-        raise ValueError(f"a share of {attack.share} of {events.n_users} users is no fake user")
+        raise ValueError(f"a share of {attack.share} of {events.active_users} users is no fake user")
     return n_fake
 
 
