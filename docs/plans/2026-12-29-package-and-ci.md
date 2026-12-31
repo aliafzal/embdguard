@@ -142,13 +142,13 @@ def test_duplicate_table_names_are_refused():
 
 **Files:** Modify `README.md`; Create `.github/workflows/test.yml`, `tests/test_readme.py`
 
-- [ ] Rewrite the README's install and usage sections. The first Python block must run as written: build the example two-tower model, train 30 steps on random data with `AccessFrequencyDetector`, and print the number of alerts. Remove the Defenses section and the test count. Keep the status note.
-- [ ] Write the failing test: `test_first_readme_example_runs(tmp_path)` extracts the first Python block, runs it with `subprocess` in `tmp_path`, and asserts exit code 0 and that the output contains `alerts`.
-- [ ] Workflow, on pull requests and pushes to `main`, with `permissions: contents: read`:
+- [x] Rewrite the README's install and usage sections. The first Python block must run as written: build the example two-tower model, train 30 steps on random data with `AccessFrequencyDetector`, and print the number of alerts. Remove the Defenses section and the test count. Keep the status note.
+- [x] Write the failing test: `test_first_readme_example_runs(tmp_path)` extracts the first Python block, runs it with `subprocess` in `tmp_path`, and asserts exit code 0 and that the output contains `alerts`.
+- [x] Workflow, on pull requests and pushes to `main`, with `permissions: contents: read`:
   - `unit`: `ubuntu-latest`, Python 3.10 and 3.12, CPU PyTorch, `pip install -e ".[dev]"`, `pytest tests/`
   - `wheel`: `python -m build`, install the wheel in a new environment, then from an empty folder run `python -c "import embedguard"` and the README example
-- [ ] Verify: both jobs are green on the pull request.
-- [ ] Commits: `Make the README example runnable`, `Test every pull request on GitHub Actions`, `Test the built wheel outside the repo`
+- [x] Verify: both jobs are green on the pull request.
+- [x] Commits: `Make the README example runnable`, `Test every pull request on GitHub Actions`, `Test the built wheel outside the repo`
 
 ### Task 7: Depend on real TorchRec
 

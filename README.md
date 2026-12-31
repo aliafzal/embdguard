@@ -2,44 +2,64 @@
 
 > **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
 
-Real-time embedding-level poisoning detection and defense for TorchRec recommender systems. Attaches PyTorch hooks to `EmbeddingBagCollection` modules, captures per-step gradient and access statistics, runs pluggable anomaly detectors, and activates defenses during training.
+EmbedGuard watches the embedding tables of a TorchRec recommender model during training and looks for rows that are being poisoned. It attaches PyTorch hooks to `EmbeddingBagCollection` modules, records access and gradient statistics at each step, and passes them to detectors that raise alerts.
 
-## Setup
+## Install
 
 ```bash
 git clone https://github.com/aliafzal/embdguard.git
 cd embdguard
-pip install -e ".[dev]"
+pip install .
 ```
 
 ## Usage
 
+This example builds a small two-tower model, trains it for 30 steps on random data, and counts the alerts:
+
 ```python
+import torch
+
 from embedguard import EmbedGuard
-from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
-from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.temporal_access import TemporalAccessDetector
-from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
+from embedguard.examples import TwoTower, TwoTowerTrainTask, build_ebc, make_kjt, make_optimizer
 
-guard = EmbedGuard(model, log_path="embdguard_log.jsonl")
-guard.add_detector(GradientAnomalyDetector(threshold_z=3.0, min_steps=20))
-guard.add_detector(AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10))
-guard.add_detector(EmbeddingDriftDetector(drift_threshold_z=3.0, min_steps=10))
-guard.add_detector(TemporalAccessDetector(burst_window=5, burst_threshold=0.8, min_steps=10))
-guard.add_defense(RowFreezeDefense())
+n_users, n_items, batch_size = 500, 1000, 64
+model = TwoTowerTrainTask(TwoTower(build_ebc(n_users, n_items, embedding_dim=16)))
+optimizer = make_optimizer(model)
 
-for batch in dataloader:
-    loss = model(batch)
+guard = EmbedGuard(model)
+guard.add_detector(AccessFrequencyDetector())
+
+n_alerts = 0
+for _ in range(30):
+    users = torch.randint(n_users, (batch_size,))
+    items = torch.randint(n_items, (batch_size,))
+    labels = torch.randint(2, (batch_size,)).float()
+
+    loss, _ = model(make_kjt(users, items), labels)
     optimizer.zero_grad()
     loss.backward()
     optimizer.step()
-    alerts = guard.step()  # collects stats, runs detectors, activates defenses
-    for alert in alerts:
+
+    for alert in guard.step():  # call once per step, after optimizer.step()
+        n_alerts += 1
         print(alert)
 
 guard.detach()
+print(f"{n_alerts} alerts in 30 steps")
 ```
+
+The data is random and contains no attack, so any alert here is a false alarm.
+
+To watch your own model, pass it to `EmbedGuard` and call `guard.step()` after each optimizer step.
+
+What the guard does and does not watch today:
+
+- It watches only tables inside an `EmbeddingBagCollection`. If it cannot hook one of them, as in a sharded model, it raises an error that names the table.
+- It ignores other embedding modules, such as `EmbeddingCollection`, without an error.
+- If several features share a table, it records only the last feature's lookups at each step.
+
+So "no alerts" says nothing about tables or lookups the guard does not watch.
 
 ## Detectors
 
@@ -60,14 +80,6 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 | `GradientAnomalyDetector` | Z-score of gradient norm | Sudden gradient spikes from poisoned batches |
 | `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
 | `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
-
-| Defense | Mechanism | Use case |
-|---------|-----------|----------|
-| `GradientClipDefense` | Clips per-row gradients to max_norm | Reduce attacker influence while allowing some updates |
-| `RowFreezeDefense` | Zeros gradients on flagged rows | Completely block suspicious weight updates |
-| `InteractionFilterDefense` | Removes flagged items from batch | Prevent poisoned data from reaching the model |
-
-All defenses auto-expire after a configurable duration and integrate with EmbedGuard via `guard.add_defense()`.
 
 ## Evaluation framework
 
@@ -95,6 +107,7 @@ With `log_path` set, EmbedGuard writes JSONL — one line per event:
 ## Tests
 
 ```bash
+pip install -e ".[dev]"
 pytest tests/
 ```
 
