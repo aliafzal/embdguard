@@ -73,6 +73,13 @@ def test_threshold_comes_from_the_tuning_period():
     assert flag(test, threshold, 10) == {1, 2, 3}
 
 
+def test_rows_scoring_zero_are_never_flagged():
+    few = one_window([0, 0, 3, 0, 0, 0, 0, 5, 0, 0], 700_000)
+    threshold = choose_threshold(few, 10)
+    assert (allowance(few, 10), threshold) == (7, 0)
+    assert flag(few, threshold, 10) == {2, 7}
+
+
 def test_threshold_is_the_lowest_score_if_all_entries_fit():
     assert choose_threshold(one_window([4, 2, 3], 1_000_000), 10) == 2
 
@@ -93,6 +100,8 @@ def test_scores_must_be_complete():
         Scores(np.array([0]), np.array([1, 2]), np.array([1.0, 2.0]), 10)
     with pytest.raises(ValueError, match="NaN"):
         one_window([1.0, np.nan], 10)
+    with pytest.raises(ValueError, match="negative"):
+        one_window([1.0, -0.5], 10)
     with pytest.raises(ValueError, match="no scores"):
         choose_threshold(Scores(*np.empty((3, 0)), n_lookups=1_000_000), 10)
 
@@ -112,6 +121,14 @@ def test_interval_covers_differences_between_streams():
     low_shuffled, high_shuffled = paired_interval(a, b, shuffled, np.random.default_rng(1))
     assert low < 0.5 < high
     assert high - low > 2 * (high_shuffled - low_shuffled)
+
+
+def test_interval_weighs_targets_equally():
+    # One detector wins all 30 targets of one stream and none of the 30 in three others.
+    # Averaging the means of the streams would give 0.25.
+    stream = np.repeat(np.arange(4), [30, 10, 10, 10])
+    a, b = (stream == 0).astype(int), np.zeros(60, int)
+    assert paired_interval(a, b, stream, np.random.default_rng(1), level=0) == (0.5, 0.5)
 
 
 def test_interval_also_resamples_targets_within_a_stream():

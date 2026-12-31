@@ -17,7 +17,7 @@ TUNING_START, ATTACK_START = 31, 45
 
 GENRES, FAVOURITES = 20, 3
 FAVOURITE_SHARE = 0.8  # of a user's events; the rest follow popularity over all genres
-NEW_FOR = 3  # days since an item was first seen
+NEW_FOR = 3  # days since an item's release
 
 
 @dataclass(frozen=True)
@@ -121,11 +121,13 @@ def item_groups(events: Events, before: float) -> dict[str, np.ndarray]:
     """Items by what was known just before a day: rare, medium, popular and new.
 
     Rare items have 1 to 5 positive events, medium 6 to 100 and popular more. New items were
-    first seen in the three days before, and are in no other group. Items not seen yet are in none.
+    released in the three days before, and are in no other group. An item released earlier is
+    not new, however late its first event came. Items without an event yet are in no group.
     """
     known = np.searchsorted(events.time, before)  # events at `before` itself are left out
     count = np.bincount(events.item[:known], minlength=events.n_items)
-    new = (events.first_seen >= before - NEW_FOR) & (events.first_seen < before)
+    released = events.released
+    new = (count > 0) & (before - NEW_FOR <= released) & (released < before)
     members = {
         "rare": (count >= 1) & (count <= 5) & ~new,
         "medium": (count >= 6) & (count <= 100) & ~new,

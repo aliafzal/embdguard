@@ -22,13 +22,14 @@ def small():
     return synthetic(SMALL, seed=0)
 
 
-def make_events(time, item, n_items):
-    """Events of one user with these times and items."""
+def make_events(time, item, n_items, released=None):
+    """Events of one user with these times and items. By default, all items are there on day 0."""
     time, item = np.asarray(time, dtype=float), np.asarray(item)
     first_seen = np.full(n_items, np.inf)
     np.minimum.at(first_seen, item, time)
     zeros = np.zeros(len(item), dtype=int)
-    return Events(time, zeros, item, zeros, 1, n_items, np.zeros(n_items), first_seen, 60.0)
+    released = np.zeros(n_items) if released is None else np.asarray(released, dtype=float)
+    return Events(time, zeros, item, zeros, 1, n_items, released, first_seen, 60.0)
 
 
 def daily_counts(events, n_days):
@@ -86,6 +87,13 @@ def test_popular_items_get_most_events(default):
     assert counts[: default.n_items // 100].sum() > 0.3 * len(default.item)
 
 
+def test_popularity_does_not_follow_the_row_number(small):
+    # Ties in `flag` go to the lowest row, which would help if popular rows came first
+    counts = np.bincount(small.item, minlength=small.n_items)
+    top = np.argsort(-counts)[:100]
+    assert 0.35 < top.mean() / small.n_items < 0.65
+
+
 def test_some_items_surge_for_at_most_nine_days():
     # During a surge of 5 to 50 times, an item stands far above its median day
     calm = replace(SMALL, days=40, surges=0, new_items=0)
@@ -133,12 +141,20 @@ def test_groups_follow_the_counts():
     }
 
 
-def test_new_items_were_first_seen_in_the_three_days_before():
-    # Item 3 is seen first on the day itself, so it is not known yet
-    events = make_events([41.9, 42.0, 44.0, 44.9, 45.0], [0, 1, 0, 2, 3], 4)
+def test_new_items_were_released_in_the_three_days_before():
+    # Item 0 is old but seen late, item 3 has no event yet, and item 5 comes out on the day itself
+    released = [0, 42, 41, 44, 44, 45]
+    events = make_events([44, 44, 44, 44.9, 45, 45], [0, 1, 2, 4, 3, 5], 6, released)
     groups = item_groups(events, before=45)
-    assert groups["new"].tolist() == [1, 2]
-    assert groups["rare"].tolist() == [0]
+    assert groups["new"].tolist() == [1, 4]
+    assert groups["rare"].tolist() == [0, 2]
+    assert len(groups["medium"]) == len(groups["popular"]) == 0
+
+
+def test_a_new_item_is_in_no_other_group_however_popular():
+    events = make_events(np.full(150, 44.0), np.zeros(150, int), 1, [43])
+    groups = item_groups(events, before=45)
+    assert groups["new"].tolist() == [0] and len(groups["popular"]) == 0
 
 
 def test_groups_do_not_overlap_and_ignore_later_events(default):
@@ -146,12 +162,13 @@ def test_groups_do_not_overlap_and_ignore_later_events(default):
     assert set(groups) == {"rare", "medium", "popular", "new"}
     rows = np.concatenate(list(groups.values()))
     assert len(rows) == len(np.unique(rows))
-    assert min(len(group) for group in groups.values()) > 50
+    assert min(len(groups[name]) for name in ("rare", "medium", "popular")) > 50
+    assert len(groups["new"]) > 20
 
     known = default.time < ATTACK_START
     assert set(rows) == set(default.item[known])
     later = np.where(known, default.item, 0)
-    changed = item_groups(make_events(default.time, later, default.n_items), ATTACK_START)
+    changed = item_groups(make_events(default.time, later, default.n_items, default.released), ATTACK_START)
     for name, group in groups.items():
         assert np.array_equal(group, changed[name]), name
 
