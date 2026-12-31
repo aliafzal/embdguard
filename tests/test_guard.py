@@ -5,6 +5,7 @@ import tempfile
 import torch
 import pytest
 from embedguard.guard import EmbedGuard
+from embedguard.detectors import BaseDetector
 from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 
@@ -137,3 +138,86 @@ def test_check_interval(small_model, sample_kjt, sample_labels):
         assert step % 3 == 0
 
     guard.detach()
+
+
+class PairCollector(BaseDetector):
+    """Keeps what the guard hands over at each check, and raises if it is told of an error."""
+
+    needs = frozenset({"pairs"})
+    name = "collector"
+
+    def __init__(self, table="t_item_id"):
+        self.table = table
+        self.received = []
+
+    def add_pairs(self, step, users, rows, error=None):
+        if error is not None:
+            raise RuntimeError(error)
+        self.received.append((step, users.tolist(), rows.tolist()))
+
+    def check(self, step, table_stats, model):
+        return []
+
+
+def test_pairs_reach_the_detector_at_each_check(small_model):
+    detector = PairCollector()
+    guard = EmbedGuard(small_model, check_interval=2).add_detector(detector)
+    users, rows = torch.tensor([1, 2]), torch.tensor([5, 6], dtype=torch.int32)
+    guard.record_pairs("t_item_id", users, rows)
+    users.fill_(9), rows.fill_(9)  # the caller may reuse the batch's memory
+    guard.record_pairs("t_item_id", torch.tensor([3]), torch.tensor([99]))
+    guard.record_pairs("t_user_id", users, rows)  # nobody needs these
+    guard.step()
+    assert detector.received == []
+    guard.record_pairs("t_item_id", torch.tensor([]), torch.tensor([]))
+    guard.step()
+    assert detector.received == [(2, [1, 2, 3], [5, 6, 99])]
+    for _ in range(2):
+        guard.record_pairs("t_item_id", torch.tensor([4]), torch.tensor([0]))
+        guard.step()
+    assert detector.received[1:] == [(4, [4, 4], [0, 0])]
+
+
+def test_missing_record_pairs_raises_at_the_next_check(small_model):
+    detector = PairCollector()
+    guard = EmbedGuard(small_model, check_interval=3).add_detector(detector)
+
+    def step(record=True):
+        if record:
+            guard.record_pairs("t_item_id", torch.tensor([1]), torch.tensor([2]))
+        return guard.step()
+
+    step(), step(record=False)
+    with pytest.raises(RuntimeError, match="t_item_id.*record_pairs.*step 2"):
+        step()
+    # The pairs of that interval are gone, and the next one starts afresh
+    step(), step(), step()
+    assert detector.received == [(6, [1, 1, 1], [2, 2, 2])]
+
+
+@pytest.mark.parametrize("table, users, rows, message", [
+    ("t_item_id", [1, 2], [1], "same length"),
+    ("t_item_id", [1.0], [1], "integers"),
+    ("t_item_id", [-1], [1], "negative"),
+    ("t_item_id", [1], [100], "t_item_id has 100 rows.*100"),
+    ("t_user_id", [1], [50], "t_user_id has 50 rows"),
+    ("t_other", [1], [1], "t_other"),
+])
+def test_bad_pairs_raise_at_once_on_a_plain_model(small_model, table, users, rows, message):
+    guard = EmbedGuard(small_model)
+    with pytest.raises(ValueError, match=message):
+        guard.record_pairs(table, torch.tensor(users), torch.tensor(rows))
+
+
+def test_detector_of_pairs_needs_a_watched_table(small_model):
+    guard = EmbedGuard(small_model, table_names=["t_user_id"])
+    with pytest.raises(ValueError, match="t_item_id.*not watched"):
+        guard.add_detector(PairCollector())
+    guard.step()  # it was not added
+
+
+def test_detector_of_pairs_cannot_run_without_being_added(small_model):
+    guard, detector = EmbedGuard(small_model), PairCollector()
+    with pytest.raises(ValueError, match="add_detector"):
+        guard.run_detector(detector)
+    assert guard.add_detector(detector).run_detector(detector) == []

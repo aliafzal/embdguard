@@ -1,6 +1,7 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
 import warnings
 from collections import Counter
+from dataclasses import dataclass, field
 
 import torch
 import torch.distributed as dist
@@ -13,6 +14,7 @@ from embedguard.hooks import EBCHooks
 from embedguard.observe import (
     LookupRecord, PlainObserver, ShardedObserver, TableObserver, process_group_of
 )
+from embedguard.pairs import checked_pairs
 from embedguard.stats import StatAccumulator
 from embedguard.sync import TableTotals, combine, exchange_device
 from embedguard.log import JSONLLogger
@@ -199,6 +201,48 @@ def _lookup_stats(records: list[LookupRecord]) -> dict[str, dict]:
     return stats
 
 
+def _needs_pairs(detector) -> bool:
+    return "pairs" in getattr(detector, "needs", BaseDetector.needs)
+
+
+def _table_sizes(collection: nn.Module) -> dict[str, int]:
+    """Return the number of rows of each table of a collection, plain or sharded."""
+    if _is_sharded(collection):  # it has no embedding_bag_configs()
+        configs = collection._table_name_to_config.values()
+    else:
+        configs = collection.embedding_bag_configs()
+    return {config.name: config.num_embeddings for config in configs}
+
+
+@dataclass
+class _PendingPairs:
+    """The pairs of one table that this rank recorded since the last check."""
+
+    parts: list[torch.Tensor] = field(default_factory=list)  # one line (user, row) per pair
+    recorded: bool = False  # whether record_pairs was called since the last step
+    error: str | None = None  # why the pairs are incomplete
+
+    def fail(self, error: str) -> None:
+        self.error = self.error or error
+
+    def end_step(self, step: int) -> None:
+        if not self.recorded:
+            self.fail(f"record_pairs was not called before step {step}.")
+        self.recorded = False
+
+    def take(self) -> tuple[torch.Tensor, torch.Tensor, str | None]:
+        """Return the users, the rows and the error, and start again. This never raises."""
+        pairs = torch.empty(0, 2, dtype=torch.long)
+        try:
+            if self.parts and self.error is None:
+                pairs = torch.cat(self.parts)
+        except Exception as failure:  # such as too little memory
+            self.fail(f"{type(failure).__name__}: {failure}")
+        error = self.error
+        self.parts, self.error = [], None
+        return pairs[:, 0], pairs[:, 1], error
+
+
 class EmbedGuard:
     """Embedding-level robustness instrumentation for TorchRec models.
 
@@ -230,6 +274,9 @@ class EmbedGuard:
     had, and is 0 if no row was left out. The first time a table loses rows, global rank 0
     warns. Raise ``top_k`` to leave out fewer.
 
+    A detector that needs pairs of user and item gets them from ``record_pairs``, which the
+    training loop must then call before every ``step()``, on every rank.
+
     Statistics are kept per check instead of per step. AccessFrequencyDetector and
     TemporalAccessDetector note only which rows each entry holds, not ``row_counts``, so on
     a sharded model they get weaker as ``check_interval`` grows: over a long interval, most
@@ -257,6 +304,7 @@ class EmbedGuard:
         self._detectors = []
         self._defenses = []
         self._table_stats: dict[str, StatAccumulator] = {}
+        self._pairs: dict[str, _PendingPairs] = {}  # of the tables that a detector needs them of
 
         # Find EBCs and attach hooks
         self._hooks_list: list[EBCHooks] = []
@@ -276,12 +324,19 @@ class EmbedGuard:
             (ShardedObserver if _is_sharded(ebcs[name]) else PlainObserver)(ebcs[name], tables)
             for name, tables in selected.items()
         ]
+        self._n_rows = {
+            table: size
+            for name, tables in selected.items()
+            for table, size in _table_sizes(ebcs[name]).items()
+            if table in tables
+        }
         self._sharded = _has_sharded_tables(model)
         if self._sharded:
             self._top_k = top_k
             self._group = process_group_of(model, self._observers)
             self._records: list[LookupRecord] = []  # since the last exchange
             self._error: str | None = None  # why this rank can no longer record lookups
+            self._pairs_error: str | None = None  # bad pairs of a table no detector needs them of
             self._warned: set[str] = set()  # tables whose left-out rows were reported
         writes_log = log_path and (not self._sharded or dist.get_rank() == 0)
         self._logger = JSONLLogger(log_path) if writes_log else None
@@ -302,8 +357,17 @@ class EmbedGuard:
         """Register a detector. Returns self for chaining.
 
         On a sharded model, raises ValueError for a detector that needs weights or gradients.
+        After adding one that needs pairs, call ``record_pairs`` before every ``step()``.
         """
         self._check_needs(detector)
+        if _needs_pairs(detector):
+            if detector.table not in self._table_stats:
+                raise ValueError(
+                    f"The detector {detector.name} needs the pairs of table {detector.table}, "
+                    "which is not watched."
+                )
+            detector.start(self._group if self._sharded else None)
+            self._pairs.setdefault(detector.table, _PendingPairs())
         self._detectors.append(detector)
         return self
 
@@ -322,12 +386,53 @@ class EmbedGuard:
         return self
 
     def _check_needs(self, detector) -> None:
-        missing = sorted(getattr(detector, "needs", BaseDetector.needs) - {"rows"})
+        missing = sorted(getattr(detector, "needs", BaseDetector.needs) - {"rows", "pairs"})
         if self._sharded and missing:
             raise ValueError(
                 f"The detector {detector.name} needs {' and '.join(missing)}, which the guard "
                 "cannot read on a sharded model."
             )
+
+    def record_pairs(self, table: str, users: torch.Tensor, rows: torch.Tensor) -> None:
+        """Pass the pairs of user and item of the batch that was just trained, before ``step()``.
+
+        ``users`` and ``rows`` hold one user ID and one row of ``table`` per pair. Pass only the
+        positives: the items that users really looked at or bought, not sampled negatives.
+        With a pipeline that loads batches ahead, pass the batch whose update has just finished,
+        not the one that was just loaded. The guard keeps a copy.
+
+        If a detector needs the pairs of a table, every rank must call this at least once before
+        every ``step()``, also before steps without a check. A rank whose batch has no positives
+        passes empty tensors. Do not put the call under ``if rank == 0``. If a call was missing
+        on any rank, the next check raises RuntimeError on all of them.
+
+        Raises ValueError for users and rows of different lengths, for values that are negative
+        or not integers, for rows that the table does not have, and for a table that is not
+        watched. On a sharded model it never raises, because the other ranks would be left
+        waiting. There the next check raises RuntimeError on all ranks instead.
+        """
+        pending = self._pairs.get(table)
+        try:
+            if table not in self._n_rows:
+                raise ValueError(f"The guard does not watch a table named {table}.")
+            device = exchange_device(self._group) if self._sharded else torch.device("cpu")
+            pairs = checked_pairs(users, rows, device)
+            if len(pairs) and (highest := int(pairs[:, 1].max())) >= self._n_rows[table]:
+                raise ValueError(
+                    f"Table {table} has {self._n_rows[table]} rows, so it has no row {highest}."
+                )
+            if pending is not None:
+                pending.parts.append(pairs)
+        except Exception as failure:
+            if not self._sharded:
+                raise
+            error = f"record_pairs for table {table}: {type(failure).__name__}: {failure}"
+            if pending is not None:
+                pending.fail(error)
+            else:
+                self._pairs_error = self._pairs_error or error
+        if pending is not None:
+            pending.recorded = True
 
     def step(self) -> list:
         """Call after optimizer.step(). Collects stats, runs detectors.
@@ -337,9 +442,16 @@ class EmbedGuard:
         On a sharded model, every rank must call this the same number of times. The ranks
         wait for each other at every ``check_interval``-th call. If one of them could not
         record its lookups, that call raises RuntimeError on all of them.
+
+        If a detector needs pairs and ``record_pairs`` was not called before every step since
+        the last check, a check raises RuntimeError, on every rank of a sharded model.
         """
         self._step_count += 1
         checks_now = self._step_count % self._check_interval == 0
+        for pending in self._pairs.values():
+            pending.end_step(self._step_count)
+        # Take them before anything can raise, so that all ranks go on from the same state
+        pairs = {t: pending.take() for t, pending in self._pairs.items()} if checks_now else {}
 
         if self._sharded:
             self._keep_records()
@@ -365,6 +477,8 @@ class EmbedGuard:
         alerts = []
         if checks_now:
             for detector in self._detectors:
+                if _needs_pairs(detector):
+                    self._hand_over(detector, *pairs[detector.table])
                 new_alerts = detector.check(
                     self._step_count, self._table_stats, self._model
                 )
@@ -389,6 +503,18 @@ class EmbedGuard:
             self._logger.flush()
 
         return alerts
+
+    def _hand_over(self, detector, users, rows, error) -> None:
+        """Give a detector the pairs since the last check, or the reason why some are missing."""
+        try:
+            detector.add_pairs(self._step_count, users, rows, error)
+        except RuntimeError as failure:
+            # Every rank gets here, but only the failed one knows the cause
+            raise RuntimeError(
+                f"The detector {detector.name} did not get all pairs of table {detector.table}. "
+                "Every rank must pass them to record_pairs before every step(), and empty "
+                f"tensors if it has none. {failure}"
+            ) from failure
 
     def _local_stats(self) -> dict[str, dict]:
         """Summarise what this process looked up in one step."""
@@ -420,10 +546,9 @@ class EmbedGuard:
         except Exception as error:  # such as too little memory
             self._error = self._error or str(error) or repr(error)
         self._records = []
+        error, self._pairs_error = self._error or self._pairs_error, None
         device = exchange_device(self._group)
-        totals = combine(
-            rows, self._error, self._top_k, self._group, device, turn=self._step_count
-        )
+        totals = combine(rows, error, self._top_k, self._group, device, turn=self._step_count)
         self._warn_about_missed_rows(totals)
         stats = {}
         for table, total in totals.items():
@@ -472,9 +597,15 @@ class EmbedGuard:
         The built-in access detectors get the lookups since the last scheduled check
         that they have not had yet. Other detectors still get those lookups too.
         On a sharded model, lookups after the last check are not available yet.
-        Refuses the same detectors as ``add_detector``.
+        Refuses the same detectors as ``add_detector``, and those that need pairs unless
+        they were added, because they only get pairs at the scheduled checks.
         """
         self._check_needs(detector)
+        if _needs_pairs(detector) and not any(detector is added for added in self._detectors):
+            raise ValueError(
+                f"The detector {detector.name} needs pairs, which it only gets at scheduled "
+                "checks. Register it with add_detector."
+            )
         return detector.check(self._step_count, self._table_stats, self._model)
 
     def get_stats(self, table_name: str) -> StatAccumulator:

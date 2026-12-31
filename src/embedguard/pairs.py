@@ -104,11 +104,12 @@ class NewAccounts:
 
         `error` says what went wrong on this rank, if anything did. If any rank has an error or
         passes bad pairs, every rank raises and no pairs of this call are counted. A rank with
-        bad pairs raises ValueError, and the others RuntimeError.
+        bad pairs raises ValueError, and the others RuntimeError. If closing the window fails,
+        every rank raises too, but the pairs are kept, and the next call closes it.
         """
         with self._raising_on_all_ranks(error):
             if error is None:
-                pairs = _checked(users, rows, self._device)
+                pairs = checked_pairs(users, rows, self._device)
                 owner = mix(pairs[:, 0], 0) % self._n_ranks
         self._pairs.append(self._send(pairs, owner))
         self._n_pairs += int(self._sum(torch.tensor([len(pairs)], device=self._device)))
@@ -201,7 +202,7 @@ class NewAccounts:
             raise
 
 
-def _checked(users: torch.Tensor, rows: torch.Tensor, device: torch.device) -> torch.Tensor:
+def checked_pairs(users: torch.Tensor, rows: torch.Tensor, device: torch.device) -> torch.Tensor:
     """Return a copy with one line (user, row) per pair, or raise ValueError."""
     if users.dim() != 1 or rows.dim() != 1:
         raise ValueError(

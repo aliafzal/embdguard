@@ -153,7 +153,7 @@ def raise_if_any_failed(error: str | None, group: ProcessGroup, device: torch.de
     if failed:
         message = (
             f"The guard failed on rank{'s' if len(failed) > 1 else ''} {', '.join(failed)}, "
-            "so the lookups of all ranks could not be combined."
+            "so what the ranks recorded could not be combined."
         )
         if error is not None:
             message += f" On this rank: {error}"
