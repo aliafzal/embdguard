@@ -1,0 +1,267 @@
+"""The benchmark command, and what its report may put in the headline."""
+import json
+import os
+import subprocess
+import sys
+from dataclasses import asdict
+
+import numpy as np
+import pytest
+
+from embedguard.benchmark.__main__ import main
+from embedguard.benchmark.replay import AttackSetting
+from embedguard.benchmark.report import HEADLINE, headline, passes, render
+from embedguard.benchmark.run import DEFAULT, QUICK
+from embedguard.benchmark.scoring import BUDGETS
+
+from tests.helpers import examples
+
+STREAMS = np.repeat(np.arange(20), 5).tolist()  # of the 100 targets in each item group
+WEAK = AttackSetting(share=0.005, targets=1)
+
+
+def item_rows(setting, recalls, view="guard"):
+    """Rows as in `recall_table`. In each stream, a detector finds this share of the targets."""
+    rows = []
+    for detector, recall in recalls.items():
+        for g, group in enumerate(("rare", "medium", "popular", "new")):
+            found = (np.arange(100) % 5 < 5 * recall).astype(int).tolist()
+            for budget in BUDGETS:
+                rows.append({
+                    "view": view, "detector": detector, "setting": asdict(setting),
+                    "group": group, "budget": budget, "measurable": budget > 1,
+                    "recall": recall if budget > 1 else None,
+                    "found": found if budget > 1 else None,
+                    "targets": list(range(1000 * g, 1000 * g + 100)), "streams": STREAMS,
+                    "interval": (0, 1), "f1": 0.1, "median_rank": 3.0, "false_new": 1.0,
+                    "false_existing": 2.0, "fillers_flagged": 0.5, "clean_flags_per_million": 9.0,
+                    "reported_share": 0.7,
+                })
+    return rows
+
+
+def attack_rows(setting, effective):
+    """Rows as in `success_table`. `effective` holds the judged groups whose attacks worked."""
+    rows = []
+    for name, groups in {"rare and medium": (0, 1), "popular": (2,), "new": (3,)}.items():
+        works = name in effective
+        targets = [1000 * g + i for g in groups for i in range(100)]
+        # Where the attack works, it does so on the first three targets of each stream
+        rises = [0.05 if works and target % 5 < 3 else 0.0 for target in targets]
+        rows.append({
+            "setting": asdict(setting), "group": name, "share": 0.6 if works else 0.0,
+            "interval": (0.5, 0.7) if works else (0.0, 0.0), "effective": works,
+            "rise_hr10": 0.0, "rise_hr100": 0.03 if works else 0.0, "rises": rises,
+            "targets": targets, "streams": STREAMS * len(groups), "model_seeds": 1,
+        })
+    return rows
+
+
+ALL = ("rare and medium", "popular", "new")
+
+
+def results(effective=ALL, better=True, recalls=None):
+    recalls = recalls or {"popularity": 0.2, "surge": 0.4}
+    return {
+        "data": "synthetic", "quick": False, "seed": 0, "versions": {"embedguard": "0"},
+        "configuration": asdict(DEFAULT),
+        "item": item_rows(HEADLINE, recalls) + item_rows(WEAK, recalls),
+        "item_full_counts": item_rows(HEADLINE, recalls, "full counts")
+        + item_rows(WEAK, recalls, "full counts"),
+        "user": [],
+        "attacks": attack_rows(HEADLINE, effective) + attack_rows(WEAK, ()),
+        "quality": [
+            {"days": 7, "model": 0.4, "popularity": 0.3, "interval": (0.1, 0.1), "better": better}
+        ],
+    }
+
+
+def with_headline(**changes):
+    made = results(**changes)
+    return {**made, "headline": headline(made, np.random.default_rng(0))}
+
+
+def headline_text(report):
+    return report.split("## Headline")[1].split("\n## ")[0]
+
+
+def test_default_run_is_the_planned_one():
+    assert DEFAULT.stream_seeds == tuple(range(20))
+    assert DEFAULT.settings[0] == HEADLINE == AttackSetting(0.03, 7, 30, "proportional", 5)
+    assert DEFAULT.model_seeds == (3,) + (1,) * 9
+    changed = []
+    for setting in DEFAULT.settings[1:]:
+        assert setting.targets == 1
+        usual = asdict(HEADLINE)
+        changed += [
+            (k, v) for k, v in asdict(setting).items() if k != "targets" and v != usual[k]
+        ]
+    assert len(changed) == 9  # one factor at a time
+    assert set(changed) == {
+        ("share", 0.005), ("share", 0.01), ("share", 0.05), ("days", 1), ("days", 30),
+        ("fillers", None), ("filler_kind", "random"), ("filler_kind", "bandwagon"),
+        ("filler_kind", "copied"),
+    }
+    assert len(QUICK.stream_seeds) == 2 and QUICK.settings[0].targets == 5
+
+
+def test_headline_pools_rare_and_medium_targets():
+    made = results()
+    for row in made["item"]:
+        if row["group"] in ("popular", "new") and row["found"]:
+            row["found"] = [1] * 100  # must not lift the headline
+    found = headline(made, np.random.default_rng(0))
+    assert found["withheld"] == []
+    assert (found["attack"]["share"], found["attack"]["interval"]) == (0.6, (0.5, 0.7))
+    rows = {(r["detector"], r["view"], r["budget"]): r for r in found["detectors"]}
+    surge = rows["surge", "guard", 10]
+    assert surge["recall"] == pytest.approx(0.4)
+    assert surge["interval"][0] <= 0.4 <= surge["interval"][1]
+    assert surge["targets"] == 200
+    # It finds two targets per five, and the attack worked on these and one more
+    assert surge["worked_targets"] == 120
+    assert surge["worked_recall"] == pytest.approx(2 / 3)
+    assert rows["surge", "guard", 1]["recall"] is None
+    assert ("surge", "full counts", 10) in rows
+
+
+def test_ineffective_setting_is_not_in_the_headline():
+    made = with_headline()
+    report = render(made)
+    assert "0.5% fake users" not in headline_text(report)
+    row = next(l for l in report.splitlines() if l.startswith("| 0.5% fake users"))
+    assert "not effective" in row
+
+
+def test_headline_is_withheld_if_only_popular_and_new_targets_rise():
+    made = with_headline(effective=("popular", "new"))
+    assert len(made["headline"]["withheld"]) == 1
+    assert made["headline"]["detectors"] == [] and made["headline"]["passes"] == {}
+    text = headline_text(render(made))
+    assert "No detector can be judged against the pass mark" in text
+    assert "surge" not in text
+
+
+def test_headline_is_withheld_if_the_model_does_not_beat_popularity():
+    made = with_headline(better=False)
+    assert "popularity" in made["headline"]["withheld"][0]
+    assert made["headline"]["detectors"] == []
+    assert "No detector can be judged" in render(made)
+
+
+def verdict(recalls, detector="new", change=None):
+    rows = item_rows(HEADLINE, recalls)
+    if change:
+        change(rows)
+    return passes(detector, rows, np.random.default_rng(0))
+
+
+def test_a_detector_passes_only_by_the_whole_rule():
+    assert verdict({"popularity": 0.0, "surge": 0.2, "new": 0.6}) is True
+    assert verdict({"popularity": 0.0, "surge": 0.0, "new": 0.4}) is False  # below one half
+    assert verdict({"popularity": 0.0, "surge": 0.6, "new": 0.6}) is False  # no better
+    assert verdict({"popularity": 0.6, "surge": 0.0, "new": 0.6}) is False
+
+
+def test_a_lead_that_may_be_chance_does_not_pass():
+    def one_lucky_stream(rows):
+        for row in rows:
+            if row["detector"] == "surge" and row["found"]:
+                row["found"] = [int(f and s > 0) for f, s in zip(row["found"], row["streams"])]
+
+    recalls = {"popularity": 0.0, "surge": 0.6, "new": 0.6}
+    assert verdict(recalls, change=one_lucky_stream) is False
+
+
+def test_baselines_never_pass():
+    recalls = {"popularity": 1.0, "surge": 0.0}
+    assert verdict(recalls, "popularity") is False
+    assert verdict({"popularity": 0.0, "surge": 1.0}, "surge") is False
+
+
+def test_a_budget_that_is_not_measurable_gives_no_verdict():
+    def too_short(rows):
+        for row in rows:
+            row.update(found=None, recall=None, measurable=False)
+
+    recalls = {"popularity": 0.0, "surge": 0.0, "new": 1.0}
+    assert verdict(recalls, change=too_short) is None
+
+
+def test_report_shows_a_pass_and_what_is_not_measurable():
+    text = headline_text(render(with_headline(
+        recalls={"popularity": 0.0, "surge": 0.2, "new": 0.6}
+    )))
+    assert "`new`: passes" in text
+    assert "not measurable" in text
+
+
+def test_command_writes_the_same_results_twice(tmp_path):
+    examples()
+    outs = [tmp_path / "one", tmp_path / "two" / "deeper"]
+    # Side by side, and with a different number of processes: neither may change the result
+    runs = [
+        subprocess.Popen(
+            [sys.executable, "-m", "embedguard.benchmark", "--data", "synthetic", "--quick",
+             "--out", str(out), "--jobs", jobs],
+            cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        for out, jobs in zip(outs, ("1", "2"))
+    ]
+    for run in runs:
+        output, _ = run.communicate(timeout=600)
+        assert run.returncode == 0, output
+    first, second = ((out / "results.json").read_bytes() for out in outs)
+    assert first == second
+
+    made = json.loads(first)
+    assert made["data"] == "synthetic" and made["quick"] is True
+    assert {"python", "embedguard", "numpy", "torch", "torchrec", "fbgemm-gpu"} <= set(
+        made["versions"]
+    )
+    assert made["configuration"] == json.loads(json.dumps(asdict(QUICK)))
+    assert len({json.dumps(row["setting"]) for row in made["item"]}) == 10
+    assert any(row["measurable"] and row["budget"] == 10 for row in made["item"])
+
+    # Both views are scored in windows of the same length, so the budgets allow the same
+    measurable = [[row["measurable"] for row in made[n]] for n in ("item", "item_full_counts")]
+    assert measurable[0] == measurable[1]
+
+    # Recall and attack success are about the same targets
+    def targets(rows, groups):
+        return sorted(
+            (json.dumps(r["setting"]), s, t)
+            for r in rows if r["group"] in groups for s, t in zip(r["streams"], r["targets"])
+        )
+
+    judged = targets(made["attacks"], ("rare and medium",))
+    for name in ("item", "item_full_counts"):
+        rows = [r for r in made[name] if r["detector"] == "surge" and r["budget"] == 100]
+        assert targets(rows, ("rare", "medium")) == judged
+
+    report = (outs[0] / "report.md").read_text(encoding="utf-8")
+    assert "synthetic" in report
+    assert "quick" in report
+    for text in (made["versions"]["torch"], "seeds 0 to 1", "events_per_day", "full counts"):
+        assert text in report, text
+
+
+def test_command_says_what_is_missing_without_torchrec(tmp_path):
+    package = tmp_path / "torchrec"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise ModuleNotFoundError(\"No module 'torchrec'\")")
+    result = subprocess.run(
+        [sys.executable, "-m", "embedguard.benchmark", "--quick", "--out", str(tmp_path / "out")],
+        cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    assert "TorchRec requires" in result.stderr
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("arguments", [["--data", "yambda"], ["--jobs", "0"]])
+def test_command_refuses_what_it_does_not_know(arguments, tmp_path):
+    with pytest.raises(SystemExit) as stopped:
+        main([*arguments, "--out", str(tmp_path)])
+    assert stopped.value.code == 2
