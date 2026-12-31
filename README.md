@@ -51,7 +51,15 @@ print(f"{n_alerts} alerts in 30 steps")
 
 The data is random and contains no attack, so any alert here is a false alarm.
 
-To watch your own model, pass it to `EmbedGuard` and call `guard.step()` after each optimizer step. If the guard cannot observe a table, it raises an error that names the table.
+To watch your own model, pass it to `EmbedGuard` and call `guard.step()` after each optimizer step.
+
+What the guard does and does not watch today:
+
+- It watches only tables inside an `EmbeddingBagCollection`. If it cannot hook one of them, as in a sharded model, it raises an error that names the table.
+- It ignores other embedding modules, such as `EmbeddingCollection`, without an error.
+- If several features share a table, it records only the last feature's lookups at each step.
+
+So "no alerts" says nothing about tables or lookups the guard does not watch.
 
 ## Detectors
 
