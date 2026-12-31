@@ -29,9 +29,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install CPU PyTorch
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Install the package
-        run: pip install -e ".[dev]"
-      - run: pytest tests/
+      # --no-deps leaves TorchRec out, as on a Mac. The torchrec job runs what is skipped here.
+      - name: Install the package without TorchRec
+        run: |
+          pip install numpy pytest
+          pip install --no-deps -e .
+      - run: pytest tests/ -rs
 
   torchrec:
     runs-on: ubuntu-latest
@@ -80,7 +83,9 @@ jobs:
       - name: Install the wheel in a new environment
         run: |
           python -m venv "$RUNNER_TEMP/clean"
-          "$RUNNER_TEMP/clean/bin/pip" install torch --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/clean/bin/pip" install torch==2.14.0 fbgemm-gpu==1.9.0 torchrec==1.9.2 \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple
           "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
       - name: Import it and run the README example from an empty folder
         run: |
@@ -95,3 +100,29 @@ jobs:
           "$RUNNER_TEMP/clean/bin/python" "$RUNNER_TEMP/example.py" > output.txt
           cat output.txt
           grep -q alerts output.txt
+
+  # Checks that the versions pip picks from PyPI alone fit together.
+  pypi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install the package from PyPI only
+        run: pip install .
+      - name: Stand in for the NVIDIA driver's library if it is missing
+        run: |
+          if ldconfig -p | grep -q "libnvidia-ml\.so\.1"; then
+            echo "libnvidia-ml.so.1 is installed"
+          else
+            .github/scripts/build_nvml_stub.sh "$RUNNER_TEMP/nvml"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/nvml" >> "$GITHUB_ENV"
+          fi
+      - name: Import TorchRec
+        run: |
+          pip list | grep -iE "^(torch|torchrec|fbgemm)"
+          python -c "import torchrec; from embedguard.examples import build_ebc; print(type(build_ebc(10, 20, 8)))"
