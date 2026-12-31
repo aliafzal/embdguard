@@ -122,19 +122,17 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 | `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
 | `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
 
-## Evaluation framework
+## Benchmark
 
-Compare detector performance on synthetic attack scenarios:
-
-```bash
-python run_evaluation.py --detectors all
-```
-
-Run parameter sweeps:
+The benchmark adds fake accounts to a stream of events and measures how many attacked items a detector finds within a limited number of flags. It also trains a small model to check whether each attack works at all:
 
 ```bash
-python run_evaluation.py --sweep access_frequency
+python -m embedguard.benchmark --data synthetic --out results/
 ```
+
+This writes `report.md` and `results.json`. The data is synthetic, so the results say nothing about real traffic. So far it scores two simple baselines, not the detectors above.
+
+The full run took 25 minutes with `--jobs 4` on four CPU cores. `--jobs` sets how many streams run at the same time, with one core each. `--quick` runs two small streams in about a minute, to check that everything works. The benchmark needs TorchRec.
 
 ## Logging
 
@@ -189,16 +187,19 @@ src/embedguard/
       gradient_clip.py          Per-row gradient clipping
       row_freeze.py             Zero gradients on flagged rows
       interaction_filter.py     Batch-level item filtering
-  evaluation/
-    __init__.py
-    harness.py             EvalRun + EvalResult metrics
-    sensitivity.py         Parameter sweep analysis
-    compare.py             Detector comparison framework
+  benchmark/
+    __main__.py            The command
+    run.py                 What is measured, on several streams side by side
+    report.py              The headline, the pass mark and the report
+    scoring.py             Flags per million lookups, recall and intervals
+    streams.py             Synthetic streams of events
+    attacks.py             Fake accounts and what they look up
+    replay.py              Scores detectors on what the guard passes on
+    training.py            Whether an attack works on a trained model
   examples/                Two-Tower and DLRM sample models
 examples/
   sharded.py               Training a sharded model with the guard
 tests/
-run_evaluation.py          Top-level evaluation script
 eval_movielens.py          MovieLens-1M evaluation script
 demo.py                    Detection + defense demo
 notebooks/

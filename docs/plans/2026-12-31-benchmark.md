@@ -41,6 +41,7 @@
 ```
 src/embedguard/benchmark/
   __init__.py  __main__.py     the command (task 6)
+  run.py  report.py            what it measures, the headline and the report (task 6)
   scoring.py                   flags, credit, intervals (task 1)
   streams.py                   events and the synthetic stream (task 2)
   attacks.py                   fake accounts and fillers (task 3)
@@ -340,13 +341,13 @@ def test_model_beats_popularity_on_one_stream(): ...    # a small stream
 
 **Files:** Create `__main__.py`; Remove `src/embedguard/evaluation/`, `run_evaluation.py`, `tests/test_evaluation.py`; Modify `demo.py`, `README.md`, `docs/ROADMAP.md`, `.github/workflows/test.yml`, other users of the old harness; Test `tests/test_benchmark_command.py`
 
-- [ ] `python -m embedguard.benchmark --data synthetic --out results/` writes `results.json` and `report.md`. Both state the data, seeds, package versions and full configuration.
-- [ ] The default run uses 20 streams. In the headline setting (3% fake users, 7 days, 30 proportional fillers) each stream has 5 rare, 5 medium, 5 popular and 5 new targets. That makes 200 rare and medium targets, and 100 each of the others. It also covers one target per group and stream for each other share, duration, filler count and filler kind, changing one factor at a time. `--quick` uses two small streams with 5 targets each.
-- [ ] The report lists every setting, and marks those where the attack was not effective. They are left out of the headline. The headline is about rare and medium targets only: their recall, and whether their attacks were effective. Beside the headline it gives the share of targets attacked successfully, its interval, and recall on those targets alone. In the probe that share was 57% in the headline setting, with an interval of 0.41 to 0.72, so the real run may fall on either side of one half. If the headline setting itself is not effective, the report says that no detector can be judged against the pass mark. Then the pull request asks the owner through needs-owner. Do not pick another setting.
-- [ ] `passes(detector)` applies the design's rule on the guard's view: at least 50% of targets at 10 flags per million, and a paired interval above zero against each baseline. The baselines themselves cannot pass.
-- [ ] Before removing the old harness, search the repository for `embedguard.evaluation` and `run_evaluation`. Replace each use or remove it. Leave notebooks alone, and list the ones that would break in the pull request.
-- [ ] README: replace "Evaluation framework" with the new command, and say that its results are synthetic. Publish no recall figure.
-- [ ] CI: the `torchrec` job runs `--quick`.
-- [ ] Write the failing tests: `--quick` exits with 0 and writes both files; two runs with one seed write the same `results.json`; the word "synthetic" is in the report; an ineffective setting is not in the headline; the headline is withheld when popular and new targets rise but rare and medium ones do not.
-- [ ] Verify: `--quick` takes under 2 minutes in CI. State in the pull request how long the default run took and what it found, misses included.
-- [ ] Commits: `Run the benchmark with one command`, `Remove the old evaluation harness`
+- [x] `python -m embedguard.benchmark --data synthetic --out results/` writes `results.json` and `report.md`. Both state the data, seeds, package versions and full configuration.
+- [x] The default run uses 20 streams. In the headline setting (3% fake users, 7 days, 30 proportional fillers) each stream has 5 rare, 5 medium, 5 popular and 5 new targets. That makes 200 rare and medium targets, and 100 each of the others. It also covers one target per group and stream for each other share, duration, filler count and filler kind, changing one factor at a time. `--quick` uses two small streams with 5 targets each.
+- [x] The report lists every setting, and marks those where the attack was not effective. They are left out of the headline. The headline is about rare and medium targets only: their recall, and whether their attacks were effective. Beside the headline it gives the share of targets attacked successfully, its interval, and recall on those targets alone. In the probe that share was 57% in the headline setting, with an interval of 0.41 to 0.72, so the real run may fall on either side of one half. If the headline setting itself is not effective, the report says that no detector can be judged against the pass mark. Then the pull request asks the owner through needs-owner. Do not pick another setting.
+- [x] `passes(detector)` applies the design's rule on the guard's view: at least 50% of targets at 10 flags per million, and a paired interval above zero against each baseline. The baselines themselves cannot pass.
+- [x] Before removing the old harness, search the repository for `embedguard.evaluation` and `run_evaluation`. Replace each use or remove it. Leave notebooks alone, and list the ones that would break in the pull request.
+- [x] README: replace "Evaluation framework" with the new command, and say that its results are synthetic. Publish no recall figure.
+- [x] CI: the `torchrec` job runs `--quick`.
+- [x] Write the failing tests: `--quick` exits with 0 and writes both files; two runs with one seed write the same `results.json`; the word "synthetic" is in the report; an ineffective setting is not in the headline; the headline is withheld when popular and new targets rise but rare and medium ones do not.
+- [x] Verify: `--quick` takes under 2 minutes in CI. State in the pull request how long the default run took and what it found, misses included.
+- [x] Commits: `Run the benchmark with one command`, `Remove the old evaluation harness`

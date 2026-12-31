@@ -9,7 +9,7 @@ Work goes in order. A step without a plan needs one, reviewed and merged, before
 | 1. Package, license, CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), tasks 1-6 | Done |
 | 2. Real TorchRec in CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), task 7 | Done |
 | 3. Observe sharded models | [sharded-observer](plans/2026-12-31-sharded-observer.md) | Done |
-| 4a. Benchmark on synthetic data | [benchmark](plans/2026-12-31-benchmark.md) | Tasks 1 to 5 of 6 done |
+| 4a. Benchmark on synthetic data | [benchmark](plans/2026-12-31-benchmark.md) | Done |
 | 4b. Yambda-50M loader and published results | To be written, once the dataset's documentation can be read | |
 | 5. Detectors measured against both baselines | To be written | |
 | 6. README from measured results, two-GPU check, release 0.1.0 | To be written | |

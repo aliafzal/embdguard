@@ -88,23 +88,4 @@ for step in range(25):
 
 guard.detach()
 
-# ── Summary ──
-print("\n── Evaluation ──")
-from embedguard.evaluation.harness import EvalRun, DataConfig, AttackConfig
-from embedguard.evaluation.compare import compare, format_comparison
-
-configs = [
-    {"name": "access_freq", "detectors": [AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10)]},
-    {"name": "emb_drift", "detectors": [EmbeddingDriftDetector(drift_threshold_z=3.0, min_steps=10)]},
-    {"name": "temporal", "detectors": [TemporalAccessDetector(burst_window=5, burst_threshold=0.8, min_steps=10)]},
-    {"name": "all_combined", "detectors": [
-        AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10),
-        EmbeddingDriftDetector(drift_threshold_z=3.0, min_steps=10),
-        TemporalAccessDetector(burst_window=5, burst_threshold=0.8, min_steps=10),
-    ]},
-]
-
-results = compare(configs, data_config=DataConfig(), attack_config=AttackConfig())
-print(format_comparison(results))
-
 os.remove(LOG_PATH)

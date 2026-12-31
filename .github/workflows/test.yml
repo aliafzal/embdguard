@@ -65,6 +65,10 @@ jobs:
             exit 1
           fi
           echo "0 skipped"
+      - name: Run the quick benchmark
+        run: |
+          python -m embedguard.benchmark --data synthetic --quick --jobs 2 --out "$RUNNER_TEMP/results"
+          cat "$RUNNER_TEMP/results/report.md"
 
   wheel:
     runs-on: ubuntu-latest

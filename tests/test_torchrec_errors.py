@@ -33,7 +33,7 @@ MISSING = "raise ModuleNotFoundError(\"No module named 'torchrec'\")"
 
 
 def test_package_imports_without_torchrec(tmp_path):
-    code = "import embedguard, embedguard.detectors, embedguard.evaluation.compare"
+    code = "import embedguard, embedguard.detectors, embedguard.benchmark.run"
     result = run_with_broken_torchrec(tmp_path, MISSING, code)
     assert result.returncode == 0, result.stderr
 
