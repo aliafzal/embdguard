@@ -5,12 +5,14 @@
     python docs/research/benchmark_probe.py streams FIRST   surge recall on five streams
     python docs/research/benchmark_probe.py cut SHARE       what the guard's top_k leaves of it
     python docs/research/benchmark_probe.py zeros SEED      flags for rows that scored 0
+    python docs/research/benchmark_probe.py groups          which items count as new
     python docs/research/benchmark_probe.py intervals       width of paired bootstrap intervals
     python docs/research/benchmark_probe.py quality STREAM  models against a popularity ranking
     python docs/research/benchmark_probe.py lift STREAM     warm start, and attack success
     python docs/research/benchmark_probe.py cost            time per step with 934,057 items
 
-`quality`, `lift` and `cost` need TorchRec. `zeros` needs the package at commit b32ac31. Each command takes about a minute or less on one CPU core,
+`quality`, `lift` and `cost` need TorchRec. `zeros` needs the package at commit b32ac31,
+and `groups` at 46fdba4. Each command takes about a minute or less on one CPU core,
 except `lift`, which takes a few.
 """
 import copy
@@ -275,6 +277,36 @@ def zeros(seed, tuning_start=31, exchange=4096, per_window=24):
                 print(line, flush=True)
 
 
+def groups(n_streams=20, before=45, new_for=3):
+    """How many "new" items are new releases, on the default streams of the benchmark.
+
+    Compares "first seen in the last three days" with "released in the last three days, and seen".
+    """
+    from embedguard.benchmark.streams import SyntheticConfig, item_groups, synthetic
+
+    rows = []
+    for seed in range(n_streams):
+        e = synthetic(SyntheticConfig(), seed)
+        count = np.bincount(e.item[e.time < before], minlength=e.n_items)
+        first_seen = np.zeros(e.n_items, bool)
+        first_seen[item_groups(e, before)["new"]] = True
+        recent = (e.released >= before - new_for) & (e.released < before)
+        released = recent & (count > 0)
+        moved = first_seen & ~released
+        rows.append([
+            first_seen.sum(), released.sum(), moved.sum() / first_seen.sum(),
+            (moved & (count <= 5)).sum(), (moved & (count > 5)).sum(),
+            (released & ~first_seen).sum(), (recent & (count == 0)).sum(),
+        ])
+    names = [
+        "first seen lately", "released lately and seen", "share of the first released earlier",
+        "of those, with 1 to 5 events", "of those, with more", "only in the second",
+        "released lately, never seen",
+    ]
+    for name, column in zip(names, np.array(rows).T):
+        print(f"{name}: {column.min():.2f} to {column.max():.2f}, mean {column.mean():.2f}")
+
+
 def intervals(trials=200):
     """Two detectors that agree on about half the targets; 98.3% bootstrap intervals."""
     r = np.random.default_rng(7)
@@ -506,6 +538,7 @@ if __name__ == "__main__":
     }.get(command)
     commands = {
         "replay": replay, "windows": windows, "streams": streams, "cut": cut,
-        "zeros": zeros, "intervals": intervals, "quality": quality, "lift": lift, "cost": cost,
+        "zeros": zeros, "groups": groups,
+        "intervals": intervals, "quality": quality, "lift": lift, "cost": cost,
     }
     commands[command](*map(number, values))
