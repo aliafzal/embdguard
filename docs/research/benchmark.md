@@ -39,6 +39,7 @@ The design's Yambda figures, fake-user shares and filler counts were not checked
 - **Yambda-50M:** `huggingface.co` and `arxiv.org` are blocked where this research ran. Not verified: file layout, columns, time units, number of days, license text, and whether listens can be ordered exactly in time. The loader gets its own plan once these can be read.
 - Whether real listening data has as many surges as the synthetic stream. The recall figures above depend on that.
 - Whether the headline setting will count as effective in the default run. The 57% above has a 95% interval of 0.41 to 0.72, and the rule asks for 50%.
+- Attack success on popular and new targets. The probe covers only rare and medium ones. A review found 28 of 32 successful at 3% on two streams.
 - How attack success depends on the model. Only two were tried.
 - Whether the synthetic result at 10 flags per million carries over to Yambda. If it does, no detector may pass, and the design already says what the release does then.
 - How wide the intervals are with 20 streams, and whether 20 are enough. The default run will show it.

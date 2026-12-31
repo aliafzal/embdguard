@@ -200,8 +200,9 @@ def test_attack_that_does_not_fit_is_refused(): ...   # day 45 for 30 days in a 
 ```python
 class RowScorer(Protocol):
     name: str
-    def score(self, counts: np.ndarray, history: np.ndarray, n_history: int) -> np.ndarray: ...
-        # lookups per row in this window; per row before it; total before it
+    def score(self, counts, n_window: int, history, n_history: int) -> np.ndarray: ...
+        # counts, history: reported lookups per row, in this window and before it
+        # n_window, n_history: all lookups in the same periods, the unreported ones included
 
 class Popularity: ...           # baseline A: the count itself
 class Surge: ...                # baseline B: Poisson surprise
@@ -215,15 +216,15 @@ class GuardView:                # what a guard on a sharded model passes on
     exchange: int = 4_096       # item lookups between two exchanges
     top_k: int = 1_000
 
-def reported(lookups: np.ndarray, view: GuardView | None, first_exchange: int = 0) -> np.ndarray: ...
+def reported(lookups: np.ndarray, view: GuardView | None, first_exchange: int = 1) -> np.ndarray: ...
     # counts per row; None means full counts. first_exchange numbers the exchanges from there
 def replay(lookups, scorer, start, end, view, window=24, keep=1_000) -> Scores: ...
     # window is a number of exchanges; 24 are 98,304 lookups, so one fits in a one-day attack
 def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ...
 ```
 
-- [ ] `Surge` compares a row's count with `expected = max((history + 1) * w / (n_history + w), 0.05)`, where `w` is the number of lookups in the window, and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy.
-- [ ] **Detectors are scored on the guard's view.** At every exchange, the guard passes on only the `top_k` most looked-up rows of each rank, so a row looked up once is often left out. `reported` cuts each exchange the same way and then adds the exchanges up, for the history as well. It must call the selection that `sync.py` uses, not a copy, so that a change there reaches the benchmark. Today it is the private `_LocalCounts.of(rows, top_k, turn)`, so make it a function both can import. `turn` decides between tied rows. The guard counts it up at every exchange, so number the exchanges from the start of the stream and pass that number on. `n_lookups` stays exact.
+- [ ] `Surge` compares a row's count with `expected = max((history + 1) * n_window / (n_history + n_window), 0.05)` and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy. Never use `counts.sum()` for a total: on the guard's view it leaves out the cut lookups. Mixed with an exact `n_history`, it makes every popular row look like a surge. In review, that took surge from finding nearly every target to finding none, which would make the pass mark easier to reach.
+- [ ] **Detectors are scored on the guard's view.** At every exchange, the guard passes on only the `top_k` most looked-up rows of each rank, so a row looked up once is often left out. `reported` cuts each exchange the same way and then adds the exchanges up, for the history as well. It must call the selection that `sync.py` uses, not a copy, so that a change there reaches the benchmark. Today it is the private `_LocalCounts.of(rows, top_k, turn)`, so make it a function both can import. `turn` decides between tied rows. The guard counts it up at every exchange, so number the exchanges from the start of the stream and pass that number on. The guard's first exchange is number 1. `n_lookups` stays exact.
 - [ ] The view stands for one rank that exchanges after every step of 2,048 positives and as many negatives, with the default `top_k`. More ranks pass on more rows. State the view in every report.
 - [ ] Results on full counts (`view=None`) are reported beside the headline, labelled "full counts, not what the guard sees on a sharded model". So is the share of the target's lookups that the guard's view keeps. In the probe it was about 0.4 with 0.5% fake users and 0.8 with 5%.
 - [ ] Windows count lookups, not time, because the guard sees lookups. A last window that is not full is left out, and its lookups do not count towards the allowance.
@@ -245,6 +246,11 @@ def test_guard_view_uses_the_selection_in_sync():
 def test_history_ends_before_the_window(): ...       # a scorer that records its inputs
 def test_surge_ignores_a_steadily_popular_row():
     # one row takes 20% of all lookups throughout; another jumps from 1 to 50
+def test_surge_works_while_rows_are_cut():
+    # guard's view, 20,000 rows, top_k=200, 24 exchanges per window, five windows of history:
+    # row 0 takes 5% of lookups throughout, row 7 gets 12 more per exchange in the last window.
+    # Row 7 scores highest. With counts.sum() as the window's total, row 0 does
+def test_totals_include_unreported_lookups(): ...    # a scorer that records its inputs
 def test_popularity_flags_the_popular_row(): ...
 def test_tuning_and_test_targets_do_not_overlap(): ...
 def test_fillers_are_not_false_flags(): ...
@@ -271,7 +277,7 @@ class TrainConfig:
     dim: int = 32; batch: int = 2048
     embedding_lr: float = 0.2; bias_lr: float = 0.01; init_std: float = 0.1
 
-class Trainer:                  # Trainer(events, config, start, extra_users, seed)
+class Trainer:                  # Trainer(events, config, start, end, extra_users, seed)
     def success(self, attacked: Events, target: int) -> dict[str, float]: ...
     def quality(self) -> dict[str, float]: ...      # the model's HR@100 and popularity's
 
@@ -289,6 +295,7 @@ def effect(rises: np.ndarray, stream: np.ndarray, rng) -> Effect: ...
 - [ ] Train on every event up to the start of the attack once and keep a checkpoint, including the fused optimizer's state, which TorchRec keeps apart from the model's. Without it, a restart gives different weights. Every clean or attacked run restarts there. The checkpoint falls on a batch boundary at or before `start`.
 - [ ] Attack success is HR@10 and HR@100 of the target at the end of the attack. It is the share of real users who have it in their top 10 or 100 of all items, among those who had not met it. The rise is the attacked value minus the clean one.
 - [ ] A target counts as attacked successfully if its HR@100 rises by at least `RISE`, one user in a hundred. A setting is effective if at least half of its targets do. A test on the mean rise is not used: without an attack HR@100 is almost always 0, so four targets of 200 rising by 0.001 would pass it. `effect` resamples streams, then targets, for a 95% interval of the share. The interval is reported and does not decide.
+- [ ] Rare and medium targets together decide whether a setting is effective, because the pass mark covers only them. Popular and new targets are judged as two groups of their own, by the same rule, and each group's recall is marked if its attacks were not effective. They never count towards the headline: in review, 28 of 32 of them were attacked successfully in the headline setting, which would hide a failure on the others.
 - [ ] In the headline setting, train three model seeds and average each target's rise over them before applying `RISE`. Other settings use one seed.
 - [ ] `quality` compares the clean model with a ranking by popularity, both up to the end of the attack period, on the real events of the day after. The model passes if the difference in HR@100, averaged over seeds within each stream, has a 95% interval above zero when streams are resampled. Otherwise the headline is withheld.
 - [ ] Write the failing tests, in a new process with `run_ranks(fn, 1, 1)`:
@@ -300,7 +307,7 @@ def test_observer_records_every_lookup():
 def test_guard_reports_what_replay_scores():
     # EmbedGuard with a small top_k, so that rows are left out at every exchange. A detector
     # stores accessed_ids and row_counts; per step they equal `reported` on the same lookups,
-    # with that step's exchange number
+    # with that step's exchange number, counted from 1
 def test_hit_rate_on_a_hand_made_model(): ...    # rank 1, rank 11 and rank 101
 def test_a_few_tiny_rises_are_not_effective(): ...   # 10 of 200 targets rise by 0.001
 def test_one_large_rise_is_not_effective(): ...
@@ -317,11 +324,11 @@ def test_model_beats_popularity_on_one_stream(): ...    # a small stream
 
 - [ ] `python -m embedguard.benchmark --data synthetic --out results/` writes `results.json` and `report.md`. Both state the data, seeds, package versions and full configuration.
 - [ ] The default run uses 20 streams. In the headline setting (3% fake users, 7 days, 30 proportional fillers) each stream has 5 rare, 5 medium, 5 popular and 5 new targets. That makes 200 rare and medium targets, and 100 each of the others. It also covers one target per group and stream for each other share, duration, filler count and filler kind, changing one factor at a time. `--quick` uses two small streams with 5 targets each.
-- [ ] The report lists every setting, and marks those where the attack was not effective. They are left out of the headline. Beside the headline it gives the share of targets attacked successfully, its interval, and recall on those targets alone. In the probe that share was 57% in the headline setting, with an interval of 0.41 to 0.72, so the real run may fall on either side of one half. If the headline setting itself is not effective, the report says that no detector can be judged against the pass mark. Then the pull request asks the owner through needs-owner. Do not pick another setting.
+- [ ] The report lists every setting, and marks those where the attack was not effective. They are left out of the headline. The headline is about rare and medium targets only: their recall, and whether their attacks were effective. Beside the headline it gives the share of targets attacked successfully, its interval, and recall on those targets alone. In the probe that share was 57% in the headline setting, with an interval of 0.41 to 0.72, so the real run may fall on either side of one half. If the headline setting itself is not effective, the report says that no detector can be judged against the pass mark. Then the pull request asks the owner through needs-owner. Do not pick another setting.
 - [ ] `passes(detector)` applies the design's rule on the guard's view: at least 50% of targets at 10 flags per million, and a paired interval above zero against each baseline. The baselines themselves cannot pass.
 - [ ] Before removing the old harness, search the repository for `embedguard.evaluation` and `run_evaluation`. Replace each use or remove it. Leave notebooks alone, and list the ones that would break in the pull request.
 - [ ] README: replace "Evaluation framework" with the new command, and say that its results are synthetic. Publish no recall figure.
 - [ ] CI: the `torchrec` job runs `--quick`.
-- [ ] Write the failing tests: `--quick` exits with 0 and writes both files; two runs with one seed write the same `results.json`; the word "synthetic" is in the report; an ineffective setting is not in the headline.
+- [ ] Write the failing tests: `--quick` exits with 0 and writes both files; two runs with one seed write the same `results.json`; the word "synthetic" is in the report; an ineffective setting is not in the headline; the headline is withheld when popular and new targets rise but rare and medium ones do not.
 - [ ] Verify: `--quick` takes under 2 minutes in CI. State in the pull request how long the default run took and what it found, misses included.
 - [ ] Commits: `Run the benchmark with one command`, `Remove the old evaluation harness`
