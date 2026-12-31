@@ -1,5 +1,4 @@
-"""Tests for EBCHooks — hook attachment and stat collection."""
-import torch
+"""Tests for EBCHooks — hook attachment and gradient stats."""
 from embedguard.hooks import EBCHooks
 
 
@@ -9,7 +8,7 @@ def test_attach_and_detach(small_ebc):
 
     hooks.attach()
     assert hooks.attached
-    assert len(hooks._handles) == 4  # 2 tables × (fwd + bwd)
+    assert len(hooks._handles) == 2  # one per table
 
     hooks.detach()
     assert not hooks.attached
@@ -20,7 +19,7 @@ def test_attach_idempotent(small_ebc):
     hooks = EBCHooks(small_ebc)
     hooks.attach()
     hooks.attach()  # second call should be no-op
-    assert len(hooks._handles) == 4
+    assert len(hooks._handles) == 2
     hooks.detach()
 
 
@@ -33,28 +32,7 @@ def test_table_names_filter(small_ebc):
     hooks = EBCHooks(small_ebc, table_names=["t_item_id"])
     assert hooks._table_names == ["t_item_id"]
     hooks.attach()
-    assert len(hooks._handles) == 2  # 1 table × (fwd + bwd)
-    hooks.detach()
-
-
-def test_forward_captures_indices(small_model, sample_kjt, sample_labels):
-    ebc = small_model.two_tower.ebc
-    hooks = EBCHooks(ebc)
-    hooks.attach()
-
-    # Forward pass
-    loss, _ = small_model(sample_kjt, sample_labels)
-
-    stats = hooks.collect()
-    # Should have stats for at least one table with accessed indices
-    has_indices = False
-    for tname, tstat in stats.items():
-        if "n_accessed" in tstat:
-            assert tstat["n_accessed"] > 0
-            assert isinstance(tstat["accessed_ids"], list)
-            has_indices = True
-    assert has_indices
-
+    assert len(hooks._handles) == 1
     hooks.detach()
 
 
