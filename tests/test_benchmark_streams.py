@@ -1,0 +1,171 @@
+"""The synthetic stream: its order, popularity, releases, surges and item groups."""
+from dataclasses import fields, replace
+
+import numpy as np
+import pytest
+
+from embedguard.benchmark.streams import (
+    ATTACK_START, TUNING_START, Events, SyntheticConfig, item_groups, synthetic,
+)
+
+SMALL = SyntheticConfig(users=200, items=2_000, days=10, events_per_day=5_000, surges=20)
+LONGEST_ATTACK = 30
+
+
+@pytest.fixture(scope="module")
+def default():
+    return synthetic(SyntheticConfig(), seed=0)
+
+
+@pytest.fixture(scope="module")
+def small():
+    return synthetic(SMALL, seed=0)
+
+
+def make_events(time, item, n_items):
+    """Events of one user with these times and items."""
+    time, item = np.asarray(time, dtype=float), np.asarray(item)
+    first_seen = np.full(n_items, np.inf)
+    np.minimum.at(first_seen, item, time)
+    zeros = np.zeros(len(item), dtype=int)
+    return Events(time, zeros, item, zeros, 1, n_items, np.zeros(n_items), first_seen, 60.0)
+
+
+def daily_counts(events, n_days):
+    """Positive events per item and day."""
+    return np.stack([
+        np.bincount(events.item[events.time.astype(int) == day], minlength=events.n_items)
+        for day in range(n_days)
+    ], axis=1)
+
+
+def test_same_seed_gives_the_same_stream(small):
+    again, other = synthetic(SMALL, seed=0), synthetic(SMALL, seed=1)
+    for field in fields(Events):
+        assert np.array_equal(getattr(small, field.name), getattr(again, field.name)), field.name
+    for name in ("time", "user", "item", "negative", "released"):
+        assert not np.array_equal(getattr(small, name), getattr(other, name)), name
+
+
+def test_times_are_sorted_and_inside_the_stream(small):
+    assert (np.diff(small.time) >= 0).all()
+    assert small.time[0] >= 0 and small.time[-1] < small.end == SMALL.days
+    per_day = np.bincount(small.time.astype(int))
+    assert per_day.tolist() == [SMALL.events_per_day] * SMALL.days
+
+
+def test_ids_are_in_range(small):
+    assert (small.n_users, small.n_items) == (SMALL.users, SMALL.items)
+    for ids, n in ((small.user, SMALL.users), (small.item, SMALL.items), (small.negative, SMALL.items)):
+        assert len(ids) == len(small.time)
+        assert ids.min() >= 0 and ids.max() < n
+
+
+# With 30 items, some genres are empty or not released yet
+@pytest.mark.parametrize("items, surges", [(2_000, 20), (30, 0)])
+def test_no_event_before_the_release(items, surges):
+    config = replace(SMALL, items=items, surges=surges, new_items=0.5)
+    for seed in range(5):
+        events = synthetic(config, seed)
+        assert (events.released > 0).any()
+        assert (events.time >= events.released[events.item]).all()
+
+
+def test_a_stream_without_items_on_the_first_day_is_refused():
+    with pytest.raises(ValueError, match="first day"):
+        synthetic(replace(SMALL, new_items=1.0), seed=0)
+
+
+def test_share_of_new_items(default):
+    assert 0.045 < (default.released > 0).mean() < 0.055
+    assert default.released.max() < default.end
+
+
+def test_popular_items_get_most_events(default):
+    counts = np.sort(np.bincount(default.item, minlength=default.n_items))[::-1]
+    assert counts[: default.n_items // 100].sum() > 0.3 * len(default.item)
+
+
+def test_some_items_surge_for_at_most_nine_days():
+    # During a surge of 5 to 50 times, an item stands far above its median day
+    calm = replace(SMALL, days=40, surges=0, new_items=0)
+
+    def days_far_above_usual(config):
+        counts = daily_counts(synthetic(config, seed=0), config.days)
+        usual = np.median(counts, axis=1, keepdims=True)
+        days = ((usual >= 5) & (counts > 4 * usual)).sum(axis=1)
+        return days[days > 0]
+
+    assert len(days_far_above_usual(calm)) == 0
+    surges = days_far_above_usual(replace(calm, surges=400))
+    assert len(surges) > 10
+    assert 5 < surges.max() <= 9
+
+
+def test_users_prefer_a_few_genres():
+    # All items equally popular: one user's favourites, at most 3 of 20 genres, get over 80%
+    config = replace(SMALL, users=1, zipf=0, surges=0, new_items=0)
+    counts = np.sort(np.bincount(synthetic(config, seed=0).item, minlength=config.items))[::-1]
+    assert counts[: config.items // 5].sum() > 0.8 * counts.sum()
+
+
+def test_negatives_ignore_popularity_and_release(small):
+    # 50,000 draws over 2,000 items: 25 each, whether popular, rare or not released yet
+    counts = np.bincount(small.negative, minlength=small.n_items)
+    assert abs(counts.mean() - 25) < 1e-9 and counts.max() < 60
+    assert (small.time < small.released[small.negative]).any()
+
+
+def test_first_seen_is_the_first_positive_event(small):
+    for item in range(small.n_items):
+        times = small.time[small.item == item]
+        assert small.first_seen[item] == (times[0] if len(times) else np.inf)
+    assert np.isinf(small.first_seen).any()
+
+
+def test_groups_follow_the_counts():
+    # Items 0 to 4 have 1, 5, 6, 100 and 101 events on day 1, item 5 has none
+    counts = [1, 5, 6, 100, 101]
+    item = np.repeat(np.arange(5), counts)
+    groups = item_groups(make_events(np.ones(len(item)), item, 6), before=45)
+    assert {name: rows.tolist() for name, rows in groups.items()} == {
+        "rare": [0, 1], "medium": [2, 3], "popular": [4], "new": [],
+    }
+
+
+def test_new_items_were_first_seen_in_the_three_days_before():
+    # Item 3 is seen first on the day itself, so it is not known yet
+    events = make_events([41.9, 42.0, 44.0, 44.9, 45.0], [0, 1, 0, 2, 3], 4)
+    groups = item_groups(events, before=45)
+    assert groups["new"].tolist() == [1, 2]
+    assert groups["rare"].tolist() == [0]
+
+
+def test_groups_do_not_overlap_and_ignore_later_events(default):
+    groups = item_groups(default, ATTACK_START)
+    assert set(groups) == {"rare", "medium", "popular", "new"}
+    rows = np.concatenate(list(groups.values()))
+    assert len(rows) == len(np.unique(rows))
+    assert min(len(group) for group in groups.values()) > 50
+
+    known = default.time < ATTACK_START
+    assert set(rows) == set(default.item[known])
+    later = np.where(known, default.item, 0)
+    changed = item_groups(make_events(default.time, later, default.n_items), ATTACK_START)
+    for name, group in groups.items():
+        assert np.array_equal(group, changed[name]), name
+
+
+def test_the_calendar_fits_in_the_default_stream(default):
+    assert 0 < TUNING_START < ATTACK_START
+    assert ATTACK_START + LONGEST_ATTACK + 1 <= default.end
+
+
+def test_events_out_of_order_are_refused():
+    with pytest.raises(ValueError, match="sorted"):
+        make_events([2.0, 1.0], [0, 0], 1)
+
+
+def test_columns_of_different_length_are_refused(small):
+    with pytest.raises(ValueError, match="length"):
+        replace(small, negative=small.negative[1:])
