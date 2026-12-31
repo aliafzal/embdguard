@@ -55,12 +55,12 @@ def run_ranks(fn, world_size, ranks_per_host, device=None):
 
     With "cuda", the test fails if there are fewer than two GPUs or TorchRec does not load,
     so that a check that could not run never looks like one that passed. It is skipped if it
-    needs more ranks than there are GPUs.
+    needs more ranks than there are GPUs, or acts as more than one host.
     """
     device = DEVICE if device is None else device
     _check_device(device, "device")
     if device == "cuda":
-        _require_gpus(world_size)
+        _require_gpus(world_size, ranks_per_host)
     else:
         examples()  # skips the test if TorchRec does not load
     with tempfile.TemporaryDirectory() as folder:
@@ -83,7 +83,7 @@ def run_ranks(fn, world_size, ranks_per_host, device=None):
                 process.join()
 
 
-def _require_gpus(world_size):
+def _require_gpus(world_size, ranks_per_host):
     n_gpus = torch.cuda.device_count()
     if n_gpus < 2:
         pytest.fail(f"The tests should run on GPUs and need two, but this machine has {n_gpus}.")
@@ -94,6 +94,11 @@ def _require_gpus(world_size):
     if n_gpus < world_size:
         # NCCL is not expected to allow two ranks on one GPU
         pytest.skip(f"needs a GPU for each of its {world_size} ranks, and there are {n_gpus} GPUs")
+    if ranks_per_host < world_size:
+        # TorchRec numbers the GPUs of each host from 0, but these "hosts" share one machine,
+        # where rank_device() numbers them by rank. The sharding plan would name other GPUs.
+        hosts = world_size // ranks_per_host
+        pytest.skip(f"acts as {hosts} hosts, which on GPUs needs a machine for each")
 
 
 def _join_group(rank, world_size, ranks_per_host, store, device):

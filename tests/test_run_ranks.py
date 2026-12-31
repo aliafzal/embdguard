@@ -4,6 +4,8 @@ It also never hides that a check on GPUs did not run on them. No test here needs
 """
 import runpy
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -37,11 +39,21 @@ def rank_function(rank):
     raise AssertionError("no rank should have been started")
 
 
+@contextmanager
+def expect_failure(match):
+    """Expect pytest.fail. With pytest.raises alone, a skip would skip the test instead."""
+    try:
+        with pytest.raises(pytest.fail.Exception, match=match):
+            yield
+    except pytest.skip.Exception as skipped:
+        pytest.fail(f"skipped instead of failing: {skipped}")
+
+
 def test_gpus_are_asked_for_but_missing(monkeypatch):
     monkeypatch.setattr(sharded, "DEVICE", "cuda")
     for n_gpus in (0, 1):
         monkeypatch.setattr(torch.cuda, "device_count", lambda: n_gpus)
-        with pytest.raises(pytest.fail.Exception, match=f"has {n_gpus}"):
+        with expect_failure(f"has {n_gpus}"):
             sharded.run_ranks(rank_function, 2, 2)
 
 
@@ -49,10 +61,10 @@ def test_torchrec_that_does_not_load_fails_with_cuda(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     monkeypatch.setattr(sharded, "examples", lambda: pytest.skip("no TorchRec"))
     monkeypatch.setattr(sharded, "DEVICE", "cuda")
-    with pytest.raises(pytest.fail.Exception, match="no TorchRec"):
+    with expect_failure("no TorchRec"):
         sharded.run_ranks(rank_function, 2, 2)
     # Also for a test that would be skipped for its number of ranks
-    with pytest.raises(pytest.fail.Exception, match="no TorchRec"):
+    with expect_failure("no TorchRec"):
         sharded.run_ranks(rank_function, 4, 2)
     monkeypatch.setattr(sharded, "DEVICE", "cpu")
     with pytest.raises(pytest.skip.Exception, match="no TorchRec"):
@@ -65,6 +77,26 @@ def test_more_ranks_than_gpus_is_skipped(monkeypatch):
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
     with pytest.raises(pytest.skip.Exception, match="4 ranks.* 2 GPUs"):
         sharded.run_ranks(rank_function, 4, 2)
+
+
+def test_two_hosts_are_skipped_on_gpus(monkeypatch):
+    started = []
+
+    def spawn(fn, args, nprocs, join):
+        started.append(nprocs)
+        return SimpleNamespace(join=lambda timeout: True, processes=[])
+
+    monkeypatch.setattr(sharded.mp, "spawn", spawn)
+    monkeypatch.setattr(sharded, "examples", lambda: None)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 4)
+    monkeypatch.setattr(sharded, "DEVICE", "cuda")
+    with pytest.raises(pytest.skip.Exception, match="2 hosts"):
+        sharded.run_ranks(rank_function, 4, 2)
+    assert started == []
+    sharded.run_ranks(rank_function, 4, 4)
+    assert started == [4]
+    sharded.run_ranks(rank_function, 4, 2, device="cpu")
+    assert started == [4, 4]
 
 
 def test_unknown_device_is_refused(monkeypatch):

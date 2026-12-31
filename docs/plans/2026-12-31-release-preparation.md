@@ -89,12 +89,12 @@ The tests skip this case. Correcting the placements after the sharding plan is b
 
 **Files:** Modify `tests/sharded.py`; Test `tests/test_run_ranks.py`
 
-- [ ] Write the failing test: with `DEVICE` "cuda", 4 GPUs and `mp.spawn` replaced, `run_ranks(fn, 4, 2)` raises `pytest.skip.Exception` that names the 2 hosts and starts no rank, while `run_ranks(fn, 4, 4)` does start them.
-- [ ] `_require_gpus` also takes `ranks_per_host`, and skips if it is smaller than `world_size`. This comes last: missing GPUs and a TorchRec that does not load still fail, and too few GPUs still give both numbers. With `cpu`, nothing changes.
-- [ ] In `tests/test_run_ranks.py`, where a failure is expected, a skip must fail the test. Today `pytest.raises(pytest.fail.Exception)` lets it through, and the test counts as skipped.
-- [ ] Expected: grid sharding is not checked on GPUs, whatever their number. The notebook and the README must not claim it.
-- [ ] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed.
-- [ ] Commit: `Skip the tests with two hosts on GPUs`
+- [x] Write the failing test: with `DEVICE` "cuda", 4 GPUs and `mp.spawn` replaced, `run_ranks(fn, 4, 2)` raises `pytest.skip.Exception` that names the 2 hosts and starts no rank, while `run_ranks(fn, 4, 4)` does start them.
+- [x] `_require_gpus` also takes `ranks_per_host`, and skips if it is smaller than `world_size`. This comes last: missing GPUs and a TorchRec that does not load still fail, and too few GPUs still give both numbers. With `cpu`, nothing changes.
+- [x] In `tests/test_run_ranks.py`, where a failure is expected, a skip must fail the test. Today `pytest.raises(pytest.fail.Exception)` lets it through, and the test counts as skipped.
+- [x] Expected: grid sharding is not checked on GPUs, whatever their number. The notebook and the README must not claim it.
+- [x] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed.
+- [x] Commit: `Skip the tests with two hosts on GPUs`
 
 ### Task 3: A notebook for the two-GPU check
 
