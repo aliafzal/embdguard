@@ -8,7 +8,7 @@
 
 **Spec:** `docs/design/2026-12-29-foundation.md`, "Benchmark". **Evidence:** `docs/research/benchmark.md`; the script beside it holds working prototypes.
 
-**Start after** the sharded-observer plan is done.
+**Start after** the sharded-observer plan is done. Task 4 below calls the row selection in its `sync.py`, whatever form that has by then.
 
 ## Global constraints
 
@@ -32,8 +32,9 @@
 3. Tuning never sees the test period or the test targets. (Tasks 1 and 4)
 4. An attack adds events and changes nothing about the real ones, including their negatives. (Task 3)
 5. A detector gets only what was known at the time: history ends before the window it scores. (Task 4)
-6. Replay and the guard agree on every row. (Task 5)
-7. A setting where the attack does not work never reaches the headline. (Tasks 5 and 6)
+6. Detectors are scored on what the guard reports on a sharded model, not on full counts. (Tasks 4 and 5)
+7. Natural surges differ between streams, so intervals must cover several streams. A budget too small for the stream is "not measurable", never recall 0. (Tasks 1, 4 and 6)
+8. A setting where the attack does not work never reaches the headline. (Tasks 5 and 6)
 
 ## File structure
 
@@ -66,29 +67,35 @@ class Scores:                   # one detector on one stream; one entry per scor
     score: np.ndarray           # higher is more suspicious
     n_lookups: int              # all lookups of the table in the scored period
 
-def choose_threshold(tuning: Scores, budget: float) -> float: ...
-def flag(scores: Scores, threshold: float, budget: float) -> set[int]: ...
+def allowance(scores: Scores, budget: float) -> int: ...   # floor(budget * n_lookups / 1e6)
+def choose_threshold(tuning: Scores, budget: float) -> float | None: ...
+def flag(scores: Scores, threshold: float | None, budget: float) -> set[int] | None: ...
 def credited(target: int, attacked: set[int], clean: set[int]) -> bool: ...
 def target_rank(scores: Scores, target: int) -> int | None: ...
-def paired_interval(a, b, rng, level=0.983, samples=10_000) -> tuple[float, float]: ...
+def paired_interval(a, b, stream, rng, level=0.983, samples=10_000) -> tuple[float, float]: ...
+    # a, b: 1 or 0 per target; stream: the stream each target belongs to
 ```
 
-- [ ] `flag` keeps entries scoring at or above the threshold, then at most `floor(budget * n_lookups / 1e6)` of them, highest score first, ties by window and then row. A row flagged in two windows uses two flags. The limit can only remove flags, so it never helps a detector.
-- [ ] `choose_threshold` returns the score of the last entry that fits the allowance in the clean tuning period. It returns infinity if the allowance is 0.
+- [ ] `flag` keeps entries scoring at or above the threshold, then at most `allowance` of them, highest score first, ties by window and then row. A row flagged in two windows uses two flags. The limit can only remove flags, so it never helps a detector.
+- [ ] `choose_threshold` returns the score of the last entry that fits the allowance in the clean tuning period. If fewer entries exist than fit, it returns the lowest score.
+- [ ] A budget is not measurable if its allowance is 0 in the tuning or the test period. Both functions then return `None`, and reports say "not measurable". The seven test days of the default stream hold 700,000 lookups, so a budget of 1 is not measurable there. A one-day attack holds 100,000 lookups and one full window, so only 100 is measurable there.
 - [ ] `target_rank` is the target's best place among all rows, each row counted once at its highest score. It is `None` if the target was never scored.
-- [ ] `paired_interval` resamples targets, using the same draw for both detectors.
+- [ ] `paired_interval` resamples streams, then targets within each drawn stream, using the same draws for both detectors. In the probe, surge recall at 50 flags per million ran from 0.00 to 1.00 over ten streams, and resampling targets alone would hide that. It raises `ValueError` for fewer than two streams.
 - [ ] Write the failing tests:
 
 ```python
 def test_allowance_limits_flags():
     # 500,000 lookups at 10 per million, 8 entries above the threshold -> the 5 highest
-def test_allowance_below_one_flags_nothing(): ...
+def test_allowance_below_one_is_not_measurable():
+    # 700,000 lookups at 1 per million -> None, not an empty set; also if only tuning is too short
 def test_row_in_two_windows_uses_two_flags(): ...
 def test_target_flagged_in_the_clean_run_is_not_credited(): ...
 def test_threshold_comes_from_the_tuning_period():
     # the test period has higher scores throughout; the threshold does not move
 def test_interval_is_paired():
     # identical results for both detectors -> (0.0, 0.0)
+def test_interval_covers_differences_between_streams():
+    # one detector wins on all targets of half the streams: far wider than with shuffled streams
 def test_pass_mark_matches_the_design():
     # 0.5 at 10 flags per million
 ```
@@ -112,19 +119,32 @@ class Events:                   # sorted by time
     n_users: int
     n_items: int
     first_seen: np.ndarray      # per item, in days; infinity if it never appears
+    end: float                  # the stream covers [0, end)
 
 @dataclass(frozen=True)
 class SyntheticConfig:
-    users: int = 5_000; items: int = 50_000; days: int = 60; events_per_day: int = 50_000
-    zipf: float = 1.0; new_items: float = 0.05; surges: int = 600
+    users: int = 5_000; items: int = 50_000; days: int = 80; events_per_day: int = 50_000
+    zipf: float = 1.0; new_items: float = 0.05; surges: int = 800
+
+TUNING_START, ATTACK_START = 31, 45
 
 def synthetic(config: SyntheticConfig, seed: int) -> Events: ...
 def item_groups(events: Events, before: float) -> dict[str, np.ndarray]: ...
 ```
 
 - [ ] Start from `make_stream` in the probe: Zipf popularity, 20 genres with three favourites per user, items released later, and natural surges of 5 to 50 times lasting 2 to 9 days.
+- [ ] The calendar is the same for every duration, in days from the start of the stream:
+
+  | Days | Use |
+  |---|---|
+  | 0 to 31 | history only |
+  | 31 to 45 | tuning: thresholds from the clean stream; a detector with settings also gets attacks of its own here |
+  | from 45, for 1, 7 or 30 days | attack and test |
+  | the day after the attack | quality of the clean model (task 5) |
+
+  The longest attack ends on day 75 and its quality day on day 76. The stream has 80 days, and 800 surges keep the probe's rate of 10 per day.
 - [ ] `item_groups` uses positive events before the given day only: rare 1 to 5, medium 6 to 100, popular above 100, and new for items first seen in the three days before. An item in "new" is in no other group.
-- [ ] Write the failing tests: same seed gives equal arrays; times are sorted; no item appears before its release; the most popular 1% of items get more than 30% of events; groups do not overlap and ignore later events.
+- [ ] Write the failing tests: same seed gives equal arrays; times are sorted; no item appears before its release; the most popular 1% of items get more than 30% of events; groups do not overlap and ignore later events; the longest attack and its quality day fit in the default stream.
 - [ ] Verify: the default stream builds in under 10 seconds on one core.
 - [ ] Commit: `Generate a synthetic event stream`
 
@@ -149,6 +169,7 @@ def inject(events: Events, attack: Attack, rng) -> tuple[Events, np.ndarray]: ..
 ```
 
 - [ ] Each fake user is a new ID after the real ones, and looks up the target once. Fillers use only what is public before `start`: `random` picks any item released by then, `proportional` follows positive counts, `bandwagon` picks from the 500 most popular, and `copied` takes the latest items of one real user. If that user has too few, take more from another.
+- [ ] Raise `ValueError` if the attack starts before day 0 or ends after `events.end`. It is never cut short.
 - [ ] A filler is never the target.
 - [ ] Timing: each fake user copies one real user first seen before `start`. Its events fall on random days of the attack, at times of day drawn from that user's events. This is a simplification of "timing of real new users", because the synthetic stream has no sign-up dates. Say so in the docstring.
 - [ ] Fake events get their own negatives. Real events keep theirs.
@@ -162,6 +183,7 @@ def test_fakes_stay_inside_the_attack_period(): ...
 def test_fillers_use_no_later_information():
     # change every event after `start`: the same seed gives the same fakes
 def test_filler_counts(): ...   # 30, and the median
+def test_attack_that_does_not_fit_is_refused(): ...   # day 45 for 30 days in a 60-day stream
 ```
 
 - [ ] Commit: `Add fake accounts with four kinds of fillers`
@@ -182,31 +204,49 @@ class Popularity: ...           # baseline A: the count itself
 class Surge: ...                # baseline B: Poisson surprise
 
 def item_lookups(events: Events) -> np.ndarray: ...   # positive, negative, positive, ...
-def replay(events, scorer, start, end, window=100_000, keep=1_000) -> Scores: ...
-def recall_table(events, scorers, attack_settings, targets, tuning, rng) -> list[dict]: ...
+
+@dataclass(frozen=True)
+class GuardView:                # what a guard on a sharded model passes on
+    exchange: int = 4_096       # item lookups between two exchanges
+    top_k: int = 1_000
+
+def reported(lookups: np.ndarray, view: GuardView | None) -> np.ndarray: ...
+    # counts per row; None means full counts
+def replay(events, scorer, start, end, view, window=24, keep=1_000) -> Scores: ...
+    # window is a number of exchanges; 24 are 98,304 lookups, so one fits in a one-day attack
+def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ...
 ```
 
-- [ ] `Surge` compares a row's count with `expected = max((history + 1) * window / (n_history + window), 0.05)` and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy.
+- [ ] `Surge` compares a row's count with `expected = max((history + 1) * w / (n_history + w), 0.05)`, where `w` is the number of lookups in the window, and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy.
+- [ ] **Detectors are scored on the guard's view.** At every exchange, the guard passes on only the `top_k` most looked-up rows of each rank, so a row looked up once is often left out. `reported` cuts each exchange the same way and then adds the exchanges up, for the history as well. It must call the selection that `sync.py` uses, not a copy, so that a change there reaches the benchmark. If that selection is private, make it a function both can import. `n_lookups` stays exact.
+- [ ] The view stands for one rank that exchanges after every step of 2,048 positives and as many negatives, with the default `top_k`. More ranks pass on more rows. State the view in every report.
+- [ ] Results on full counts (`view=None`) are reported beside the headline, labelled "full counts, not what the guard sees on a sharded model". So is the share of the target's lookups that the guard's view keeps. In the probe it was about 0.4 with 0.5% fake users and 0.8 with 5%.
 - [ ] Windows count lookups, not time, because the guard sees lookups. A last window that is not full is left out, and its lookups do not count towards the allowance.
 - [ ] `keep` limits each window to its highest-scoring rows. It must not be smaller than the largest allowance for the whole period. Raise `ValueError` if it is. A target outside `keep` has rank `None`.
-- [ ] The tuning period lies before the attack starts. Tuning targets are drawn first and removed from the pool of test targets. Fixed baselines have nothing to tune except the threshold.
-- [ ] `recall_table` runs the clean stream once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval, median target rank, false flags split into new and existing items, and fillers flagged. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible.
+- [ ] Tuning uses the days set in task 2. Tuning targets are drawn first and removed from the pool of test targets. Fixed baselines have nothing to tune except the threshold.
+- [ ] `recall_table` takes several streams, made with different seeds, and draws its targets evenly over them. In each stream it runs the clean version once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval over streams and targets, the lowest and highest recall of a single stream, median target rank, false flags split into new and existing items, and fillers flagged. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible. It also splits the target's lookups into real positives, fake positives and negatives, as the design asks.
 - [ ] Write the failing tests:
 
 ```python
 def test_replay_counts_every_lookup(): ...           # duplicates and row 0 included
+def test_guard_view_keeps_the_top_rows_of_each_exchange():
+    # top_k=2, two exchanges: a row that is third in both is missing; full counts have it
+def test_guard_view_uses_the_selection_in_sync():
+    # replace that function with one that keeps nothing: every count is 0
 def test_history_ends_before_the_window(): ...       # a scorer that records its inputs
 def test_surge_ignores_a_steadily_popular_row():
     # one row takes 20% of all lookups throughout; another jumps from 1 to 50
 def test_popularity_flags_the_popular_row(): ...
 def test_tuning_and_test_targets_do_not_overlap(): ...
 def test_fillers_are_not_false_flags(): ...
+def test_unmeasurable_budget_is_not_recall_zero(): ...
+def test_one_day_attack_has_a_full_window(): ...
 def test_known_target_is_found():
     # 5% fake users on a small stream without surges: surge finds it at budget 100
 ```
 
-- [ ] Verify: 60 targets in one setting take under 10 seconds on one core. The probe took about 2.
-- [ ] Commits: `Replay lookups without training`, `Add the popularity and surge baselines`
+- [ ] Verify: 60 targets in one setting take under 60 seconds on one core. The probe took about 2 with full counts. The guard's view is slower, because it sorts every exchange.
+- [ ] Commits: `Replay what the guard reports, without training`, `Add the popularity and surge baselines`
 
 ### Task 5: Attack success
 
@@ -228,7 +268,7 @@ def effective(clean: np.ndarray, attacked: np.ndarray, rng) -> bool: ...
 ```
 
 - [ ] The model is the example two-tower model, sharded in one process over gloo with table-wise fused Adagrad. Training is one pass in time order: each positive with its own negative, and no shuffling.
-- [ ] Train up to the start of the attack once and keep a checkpoint, optimizer state included. Every clean or attacked run restarts there. The checkpoint falls on a batch boundary at or before `start`.
+- [ ] Train up to the start of the attack once and keep a checkpoint, including the fused optimizer's state, which TorchRec keeps apart from the model's. Without it, a restart gives different weights. Every clean or attacked run restarts there. The checkpoint falls on a batch boundary at or before `start`.
 - [ ] Attack success is HR@10 and HR@100 of the target at the end of the attack. It is the share of `judges` who have it in their top 10 or 100 of all items, among real users who had not met it.
 - [ ] `effective` is true when the mean rise in HR@100 over the targets is positive and its 95% bootstrap interval lies above zero. Report HR@10 beside it. Repeat with three model seeds and average per target first, because one run says little.
 - [ ] `quality` compares the clean model with a ranking by popularity, on the real events of the day after the attack. If the model is not better on HR@100, the report says that attack success was measured on a weak model, and the headline is withheld.
@@ -236,8 +276,11 @@ def effective(clean: np.ndarray, attacked: np.ndarray, rng) -> bool: ...
 
 ```python
 def test_restart_equals_training_straight_through(): ...   # equal weights, bit for bit
-def test_guard_records_what_replay_counts():
+def test_observer_records_every_lookup():
     # ShardedObserver on the item table, summed over a run == item_lookups of the same events
+def test_guard_reports_what_replay_scores():
+    # EmbedGuard with a small top_k, so that rows are left out at every exchange. A detector
+    # stores accessed_ids and row_counts; per step they equal `reported` on the same lookups
 def test_hit_rate_on_a_hand_made_model(): ...    # rank 1, rank 11 and rank 101
 def test_effective_needs_more_than_one_lucky_target(): ...
 ```
@@ -250,9 +293,9 @@ def test_effective_needs_more_than_one_lucky_target(): ...
 **Files:** Create `__main__.py`; Remove `src/embedguard/evaluation/`, `run_evaluation.py`, `tests/test_evaluation.py`; Modify `demo.py`, `README.md`, `docs/ROADMAP.md`, `.github/workflows/test.yml`, other users of the old harness; Test `tests/test_benchmark_command.py`
 
 - [ ] `python -m embedguard.benchmark --data synthetic --out results/` writes `results.json` and `report.md`. Both state the data, seeds, package versions and full configuration.
-- [ ] The default run covers 200 targets (100 rare, 100 medium) in the headline setting: 3% fake users, 7 days, 30 proportional fillers. It also covers 100 popular and 100 new targets there, and 20 per group for each other share, duration, filler count and filler kind, changing one factor at a time. `--quick` uses 10 targets and a small stream.
+- [ ] The default run uses 20 streams. In the headline setting (3% fake users, 7 days, 30 proportional fillers) each stream has 5 rare, 5 medium, 5 popular and 5 new targets. That makes 200 rare and medium targets, and 100 each of the others. It also covers one target per group and stream for each other share, duration, filler count and filler kind, changing one factor at a time. `--quick` uses two small streams with 5 targets each.
 - [ ] The report lists every setting, and marks those where the attack was not effective. They are left out of the headline. If the headline setting itself is not effective, the report says that no detector can be judged against the pass mark. Then the pull request asks the owner through needs-owner. Do not pick another setting.
-- [ ] `passes(detector)` applies the design's rule: at least 50% of targets at 10 flags per million, and a paired interval above zero against each baseline. The baselines themselves cannot pass.
+- [ ] `passes(detector)` applies the design's rule on the guard's view: at least 50% of targets at 10 flags per million, and a paired interval above zero against each baseline. The baselines themselves cannot pass.
 - [ ] Before removing the old harness, search the repository for `embedguard.evaluation` and `run_evaluation`. Replace each use or remove it. Leave notebooks alone, and list the ones that would break in the pull request.
 - [ ] README: replace "Evaluation framework" with the new command, and say that its results are synthetic. Publish no recall figure.
 - [ ] CI: the `torchrec` job runs `--quick`.

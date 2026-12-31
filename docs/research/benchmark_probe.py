@@ -2,6 +2,8 @@
 
     python docs/research/benchmark_probe.py replay SEED     recall of two baselines, no training
     python docs/research/benchmark_probe.py windows         surge recall by window size
+    python docs/research/benchmark_probe.py streams FIRST   surge recall on five streams
+    python docs/research/benchmark_probe.py cut SHARE       what the guard's top_k leaves of it
     python docs/research/benchmark_probe.py intervals       width of paired bootstrap intervals
     python docs/research/benchmark_probe.py lift FRACTION   warm start, and attack success
     python docs/research/benchmark_probe.py cost            time per step with 934,057 items
@@ -135,6 +137,71 @@ def windows(n_targets=60, share=0.03):
                 rows = s.flags(window, budget, *s.fakes(r, int(USERS * share), target))["surge"]
                 found += target in rows and target not in clean
             print(f"window {window}  budget {budget}  surge recall {found / n_targets:.2f}")
+
+
+def streams(first, n_targets=20, share=0.03, window=100_000):
+    for seed in range(first, first + 5):
+        s, r = Scenario(seed), np.random.default_rng(seed + 7)
+        pool = np.flatnonzero((s.positives > 0) & (s.positives <= 100))
+        targets = r.choice(pool, n_targets, replace=False)
+        recalls = []
+        for budget in (10, 20, 30, 50, 100):
+            clean, found = s.flags(window, budget)["surge"], 0
+            for target in targets:
+                rows = s.flags(window, budget, *s.fakes(r, int(USERS * share), target))["surge"]
+                found += target in rows and target not in clean
+            recalls.append(f"@{budget} {found / n_targets:.2f}")
+        print(f"stream {seed}  surge recall", *recalls, flush=True)
+
+
+def cut(share, n_targets=20, window=102_400, exchange=4096, top_k=1000, budget=100):
+    """Compare full counts with those left when each exchange keeps only its top_k rows.
+
+    One rank. Equal counts at the cut go to the lowest rows, or to random ones.
+    """
+
+    def kept(lookups, ties, r):
+        total = np.zeros(ITEMS)
+        for j in range(0, len(lookups), exchange):
+            rows, counts = np.unique(lookups[j : j + exchange], return_counts=True)
+            if ties != "full" and len(rows) > top_k:
+                order = r.random(len(rows)) if ties == "random" else rows
+                best = np.lexsort((order, -counts))[:top_k]
+                rows, counts = rows[best], counts[best]
+            total[rows] += counts
+        return total
+
+    for seed in (0, 1):
+        s, r = Scenario(seed), np.random.default_rng(seed + 7)
+        pool = np.flatnonzero((s.positives > 0) & (s.positives <= 100))
+        targets = r.choice(pool, n_targets, replace=False)
+        before = np.stack([s.item[: s.first], s.negative[: s.first]], 1).ravel()
+        part, k = slice(s.first, s.last), int(budget * window / 1e6)
+        attacks = [None] + [(t, s.fakes(r, int(USERS * share), t)) for t in targets]
+        for ties in ("full", "lowest", "random"):
+            history, clean, found, seen = kept(before, ties, r), set(), 0, []
+            for attack in attacks:
+                target, (times, items, negatives) = attack or (None, (NOBODY,) * 3)
+                order = np.argsort(np.r_[s.time[part], times], kind="stable")
+                pairs = [np.r_[s.item[part], items], np.r_[s.negative[part], negatives]]
+                lookups = np.stack([p[order] for p in pairs], 1).ravel()
+                h, windows, flagged, reported = history.copy(), len(before) / window, set(), 0
+                full = len(lookups) // window * window
+                for j in range(0, full, window):
+                    counts = kept(lookups[j : j + window], ties, r)
+                    surge = surprise(counts.astype(int), np.maximum((h + 1) / (windows + 1), 0.05))
+                    flagged.update(np.argpartition(-surge, k)[:k])
+                    h, windows = h + counts, windows + 1
+                    reported += counts[target] if attack else 0
+                if attack:
+                    seen.append(reported / max((lookups[:full] == target).sum(), 1))
+                    found += target in flagged and target not in clean
+                else:
+                    clean = flagged
+            print(
+                f"seed {seed}  fakes {share:.1%}  {ties:7} target lookups reported "
+                f"{np.mean(seen):.2f}  surge@{budget} {found / n_targets:.2f}", flush=True
+            )
 
 
 def intervals(trials=200):
@@ -282,7 +349,9 @@ def cost(items=934_057, users=10_300, dim=64, batch=4096):
 
 if __name__ == "__main__":
     command, *values = sys.argv[1:]
-    number = {"replay": int, "lift": float}.get(command)
-    {"replay": replay, "windows": windows, "intervals": intervals, "lift": lift, "cost": cost}[
-        command
-    ](*map(number, values))
+    number = {"replay": int, "streams": int, "lift": float, "cut": float}.get(command)
+    commands = {
+        "replay": replay, "windows": windows, "streams": streams, "cut": cut,
+        "intervals": intervals, "lift": lift, "cost": cost,
+    }
+    commands[command](*map(number, values))
