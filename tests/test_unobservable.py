@@ -227,6 +227,20 @@ def test_user_subclass_of_a_renumbering_module_is_refused():
         EmbedGuard(managed_collision(OwnManagedCollision))
 
 
+def test_inheriting_an_accepted_class_does_not_excuse_a_renumbering_one():
+    examples()
+    from torchrec.modules.fp_embedding_modules import FeatureProcessedEmbeddingBagCollection
+    from torchrec.modules.mc_embedding_modules import ManagedCollisionEmbeddingBagCollection
+
+    class Both(FeatureProcessedEmbeddingBagCollection, ManagedCollisionEmbeddingBagCollection):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.inner = build_ebc(5, 5, 4)
+
+    with pytest.raises(UnobservableTableError, match="t_item_id.*Both, a ManagedCollision"):
+        EmbedGuard(Both())
+
+
 @pytest.mark.parametrize(
     "other", ["EmbeddingCollection", "FusedEmbeddingCollection", "nn.EmbeddingBag"]
 )
