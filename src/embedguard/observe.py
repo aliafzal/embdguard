@@ -102,6 +102,8 @@ class PlainObserver:
         def hook(bag, args, kwargs, output):
             if self._collection.training and output.requires_grad:
                 rows = args[0] if args else kwargs["input"]
-                self._queue.add(LookupRecord(table, rows.detach().flatten()), output)
+                # Copy them, because the caller may reuse the batch's memory
+                rows = rows.detach().clone().flatten()
+                self._queue.add(LookupRecord(table, rows), output)
 
         return hook

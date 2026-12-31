@@ -68,7 +68,7 @@ What the guard does and does not watch today:
 
 - It watches only tables inside an `EmbeddingBagCollection`. If it cannot hook one of them, as in a sharded model, it raises an error that names the table.
 - It ignores other embedding modules, such as `EmbeddingCollection`, without an error.
-- It records only lookups that train the table. Evaluation passes, and forward passes without a backward pass, are not counted.
+- It records only lookups that train the table. Evaluation passes, and forward passes without a backward pass, are not counted. If a newer batch finishes its backward pass before an older one and `guard.step()` runs in between, the older batch is not counted either.
 
 So "no alerts" says nothing about tables or lookups the guard does not watch.
 

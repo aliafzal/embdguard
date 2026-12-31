@@ -166,3 +166,24 @@ def test_detectors_ignore_steps_without_a_completed_lookup(collection, no_lookup
 
         assert dict(frequency._access_counts["t"]) == counts == {1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
         assert list(temporal._top_k_history["t"]) == history
+
+
+def test_reusing_the_batch_buffer_does_not_change_a_record(collection, observer):
+    def batch(rows):
+        return examples().KeyedJaggedTensor(
+            keys=["f0", "f1"], values=torch.tensor(rows), lengths=torch.tensor([3, 0])
+        )
+
+    kjt = batch([1, 1, 2])
+    collection(kjt).values().sum().backward()
+    kjt.copy_(batch([7, 8, 9]))
+    assert kjt.values().tolist() == [7, 8, 9]
+    assert rows_by_table(observer.collect()) == {"t": [1, 1, 2]}
+
+
+def test_guard_detach_leaves_no_hooks(collection):
+    guard = EmbedGuard(collection)
+    bag = collection.embedding_bags["t"]
+    assert bag._forward_hooks and bag._backward_hooks
+    guard.detach()
+    assert not bag._forward_hooks and not bag._backward_hooks
