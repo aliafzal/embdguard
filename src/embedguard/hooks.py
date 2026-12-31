@@ -1,8 +1,7 @@
 """Hook attachment for TorchRec EmbeddingBagCollection modules.
 
-Attaches forward pre-hooks and backward hooks to the underlying
-nn.EmbeddingBag modules inside an EBC to capture embedding-update
-statistics without modifying TorchRec internals.
+Attaches backward hooks to the nn.EmbeddingBag modules inside an EBC, for the
+experimental gradient detectors. Lookups are recorded in observe.py.
 """
 import warnings
 import torch
@@ -10,24 +9,23 @@ import torch.nn as nn
 
 
 class EBCHooks:
-    """Captures per-step embedding statistics via PyTorch hooks.
+    """Captures per-step gradient statistics via PyTorch hooks.
 
     Hooks are attached to each nn.EmbeddingBag inside the EBC's
     ``embedding_bags`` ModuleDict. Statistics are buffered internally
     and harvested via ``collect()``.
 
     Captured stats per table per step:
-        grad_norm:    L2 norm of gradient on embedding output
-        grad_max:     max absolute gradient value
-        n_accessed:   number of unique rows looked up in forward pass
-        accessed_ids: list of unique row indices accessed
+        grad_norm:          L2 norm of gradient on embedding output
+        grad_max:           max absolute gradient value
+        grad_kurtosis:      excess kurtosis of the per-row gradient norms
+        grad_concentration: largest per-row gradient norm divided by the median
     """
 
     def __init__(self, ebc, table_names: list[str] | None = None):
         self._ebc = ebc
         self._table_names = table_names or list(ebc.embedding_bags.keys())
         self._handles: list = []
-        self._forward_buffers: dict[str, dict] = {}
         self._backward_buffers: dict[str, dict] = {}
         self._attached = False
 
@@ -36,13 +34,7 @@ class EBCHooks:
             return
         for name in self._table_names:
             eb = self._ebc.embedding_bags[name]
-            self._forward_buffers[name] = {}
             self._backward_buffers[name] = {}
-
-            fwd_handle = eb.register_forward_pre_hook(
-                self._make_forward_hook(name), with_kwargs=True
-            )
-            self._handles.append(fwd_handle)
 
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
@@ -57,7 +49,6 @@ class EBCHooks:
         for h in self._handles:
             h.remove()
         self._handles.clear()
-        self._forward_buffers.clear()
         self._backward_buffers.clear()
         self._attached = False
 
@@ -69,27 +60,9 @@ class EBCHooks:
         """
         result = {}
         for name in self._table_names:
-            fwd = self._forward_buffers.get(name, {})
-            bwd = self._backward_buffers.get(name, {})
-            result[name] = {**fwd, **bwd}
-            self._forward_buffers[name] = {}
+            result[name] = self._backward_buffers.get(name, {})
             self._backward_buffers[name] = {}
         return result
-
-    def _make_forward_hook(self, table_name: str):
-        def hook(module, args, kwargs):
-            indices = None
-            if args and len(args) > 0:
-                indices = args[0]
-            elif kwargs and "input" in kwargs:
-                indices = kwargs["input"]
-            if indices is not None and isinstance(indices, torch.Tensor):
-                unique = indices.unique()
-                self._forward_buffers[table_name] = {
-                    "n_accessed": len(unique),
-                    "accessed_ids": unique.detach().cpu().tolist(),
-                }
-        return hook
 
     def _make_backward_hook(self, table_name: str):
         def hook(module, grad_input, grad_output):

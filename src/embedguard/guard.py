@@ -1,11 +1,13 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
 from collections import Counter
 
+import torch
 import torch.nn as nn
 
 from embedguard._torchrec import torchrec_import_error
 from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
+from embedguard.observe import LookupRecord, PlainObserver, TableObserver
 from embedguard.stats import StatAccumulator
 from embedguard.log import JSONLLogger
 
@@ -65,6 +67,24 @@ def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[
     return selected
 
 
+def _lookup_stats(records: list[LookupRecord]) -> dict[str, dict]:
+    """Summarise one step's records per table. Tables without a record are left out."""
+    rows_by_table: dict[str, list[torch.Tensor]] = {}
+    for record in records:
+        rows_by_table.setdefault(record.table, []).append(record.rows)
+
+    stats = {}
+    for table, parts in rows_by_table.items():
+        rows = torch.cat(parts)
+        accessed_ids = rows.unique().tolist()  # sorted
+        stats[table] = {
+            "n_lookups": rows.numel(),  # duplicates included
+            "n_accessed": len(accessed_ids),
+            "accessed_ids": accessed_ids,
+        }
+    return stats
+
+
 class EmbedGuard:
     """Embedding-level robustness instrumentation for TorchRec models.
 
@@ -102,6 +122,7 @@ class EmbedGuard:
 
         # Find EBCs and attach hooks
         self._hooks_list: list[EBCHooks] = []
+        self._observers: list[TableObserver] = []
         ebcs = _find_ebcs(model)
         if not ebcs:
             raise ValueError(
@@ -117,6 +138,9 @@ class EmbedGuard:
             hooks = EBCHooks(ebcs[ebc_name], table_names=names)
             hooks.attach()
             self._hooks_list.append(hooks)
+            observer = PlainObserver(ebcs[ebc_name], names)
+            observer.attach()
+            self._observers.append(observer)
             for tname in names:
                 self._table_stats[tname] = StatAccumulator(window_size)
 
@@ -138,26 +162,24 @@ class EmbedGuard:
         """
         self._step_count += 1
 
-        # Collect stats from all hooks
+        step_stats: dict[str, dict] = {table: {} for table in self._table_stats}
+        for observer in self._observers:
+            for table, stats in _lookup_stats(observer.collect()).items():
+                step_stats[table].update(stats)
         for hooks in self._hooks_list:
-            raw = hooks.collect()
-            for table_name, stats in raw.items():
-                if table_name in self._table_stats:
-                    # Store accessed_ids separately (list, not float)
-                    ids = stats.pop("accessed_ids", None)
-                    self._table_stats[table_name].push(stats)
-                    if ids is not None:
-                        # Push as a single object in a special buffer
-                        self._table_stats[table_name].push({"accessed_ids": ids})
+            for table, stats in hooks.collect().items():
+                step_stats[table].update(stats)
+        # Keep every step's lookups until the next scheduled check has run
+        checked_last_step = (self._step_count - 1) % self._check_interval == 0
+        for table, stats in step_stats.items():
+            self._table_stats[table].push(stats, continues=not checked_last_step)
 
-        # Log stats
+        # Log only what this step measured
         if self._logger:
-            snapshot = {}
-            for tname, acc in self._table_stats.items():
-                snapshot[tname] = {
-                    s: float(acc.get(s)[-1]) for s in acc.stat_names
-                    if s != "accessed_ids" and len(acc.get(s)) > 0
-                }
+            snapshot = {
+                table: {s: float(v) for s, v in stats.items() if s != "accessed_ids"}
+                for table, stats in step_stats.items()
+            }
             self._logger.log_stats(self._step_count, snapshot)
 
         # Run detectors on schedule
@@ -190,7 +212,11 @@ class EmbedGuard:
         return alerts
 
     def run_detector(self, detector) -> list:
-        """Run a specific detector immediately (outside normal schedule)."""
+        """Run a specific detector immediately (outside normal schedule).
+
+        The built-in access detectors get the lookups since the last scheduled check
+        that they have not had yet. Other detectors still get those lookups too.
+        """
         return detector.check(self._step_count, self._table_stats, self._model)
 
     def get_stats(self, table_name: str) -> StatAccumulator:
@@ -219,6 +245,9 @@ class EmbedGuard:
         for hooks in self._hooks_list:
             hooks.detach()
         self._hooks_list.clear()
+        for observer in self._observers:
+            observer.detach()
+        self._observers.clear()
         for defense in self._defenses:
             defense.remove()
         self._defenses.clear()

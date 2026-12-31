@@ -69,3 +69,35 @@ def test_stat_names():
 
 
 import pytest  # noqa: E402 (needed for pytest.approx)
+
+
+class Reader:
+    pass
+
+
+def test_unread_returns_only_the_steps_since_the_last_check():
+    acc = StatAccumulator(window_size=2)
+    assert acc.unread("accessed_ids", Reader()) == []
+    acc.push({"accessed_ids": [1, 2]})
+    assert acc.unread("accessed_ids", Reader()) == [[1, 2]]
+    acc.push({}, continues=True)
+    acc.push({"accessed_ids": [3]}, continues=True)
+    acc.push({"accessed_ids": [4]}, continues=True)
+    # not cut to the window
+    assert acc.unread("accessed_ids", Reader()) == [[1, 2], [3], [4]]
+    acc.push({})
+    assert acc.unread("accessed_ids", Reader()) == []
+
+
+def test_unread_gives_each_reader_every_value_once():
+    acc = StatAccumulator()
+    first, second = Reader(), Reader()
+    acc.push({"accessed_ids": [1], "n_lookups": 1})
+    assert acc.unread("accessed_ids", first) == [[1]]
+    assert acc.unread("accessed_ids", first) == []
+    assert acc.unread("n_lookups", first) == [1]
+    acc.push({"accessed_ids": [2]}, continues=True)
+    assert acc.unread("accessed_ids", first) == [[2]]
+    assert acc.unread("accessed_ids", second) == [[1], [2]]
+    acc.push({"accessed_ids": [3]})
+    assert acc.unread("accessed_ids", first) == [[3]]

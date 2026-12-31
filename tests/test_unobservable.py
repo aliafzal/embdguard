@@ -26,7 +26,8 @@ def build_ebc(*args):
 
 def hook_count(model):
     return sum(
-        len(m._forward_pre_hooks) + len(m._backward_hooks) for m in model.modules()
+        len(m._forward_pre_hooks) + len(m._forward_hooks) + len(m._backward_hooks)
+        for m in model.modules()
     )
 
 

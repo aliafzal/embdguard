@@ -5,11 +5,14 @@ Normal training has low step-to-step overlap; poisoning produces high Jaccard
 similarity (same target item appears every batch) and bursty repetition.
 """
 import collections
-import numpy as np
 
 from embedguard.alerts import Alert
 from embedguard.detectors import BaseDetector
 from embedguard.stats import StatAccumulator
+
+
+def _score(alert: Alert) -> float:
+    return alert.details.get("jaccard", alert.details.get("burst_score"))
 
 
 class TemporalAccessDetector(BaseDetector):
@@ -47,84 +50,92 @@ class TemporalAccessDetector(BaseDetector):
             if self._tables and table_name not in self._tables:
                 continue
 
-            ids_arr = acc.get("accessed_ids")
-            if len(ids_arr) == 0:
-                continue
-            latest_ids = ids_arr[-1]
-            if not isinstance(latest_ids, (list, np.ndarray)):
-                continue
+            # One list per unseen step that looked up the table. A row or signal that
+            # shows up in several of them is reported once, at its highest score.
+            highest: dict[tuple, Alert] = {}
+            for ids in acc.unread("accessed_ids", self):
+                for alert in self._check_ids(step, table_name, ids):
+                    key = (alert.details["signal"], alert.details.get("row_id"))
+                    if key not in highest or _score(alert) > _score(highest[key]):
+                        highest[key] = alert
+            alerts.extend(highest.values())
 
-            current_set = set(int(x) for x in latest_ids)
+        return alerts
 
-            if table_name not in self._top_k_history:
-                self._top_k_history[table_name] = collections.deque(
-                    maxlen=self._burst_window
-                )
+    def _check_ids(self, step: int, table_name: str, ids: list) -> list[Alert]:
+        """Add one step's rows to the table's history and return what stands out."""
+        alerts = []
+        current_set = set(int(x) for x in ids)
 
-            # Count occurrences to find top-K
-            counts = collections.Counter(int(x) for x in latest_ids)
-            top_k_ids = set(x for x, _ in counts.most_common(self._top_k))
-            self._top_k_history[table_name].append(top_k_ids)
+        if table_name not in self._top_k_history:
+            self._top_k_history[table_name] = collections.deque(
+                maxlen=self._burst_window
+            )
 
-            if self._step_count < self._min_steps:
-                self._prev_ids[table_name] = current_set
-                continue
+        # Count occurrences to find top-K
+        counts = collections.Counter(int(x) for x in ids)
+        top_k_ids = set(x for x, _ in counts.most_common(self._top_k))
+        self._top_k_history[table_name].append(top_k_ids)
 
-            # Jaccard similarity with previous step
-            if table_name in self._prev_ids:
-                prev_set = self._prev_ids[table_name]
-                if prev_set and current_set:
-                    intersection = len(prev_set & current_set)
-                    union = len(prev_set | current_set)
-                    jaccard = intersection / union if union > 0 else 0.0
-
-                    if jaccard > self._jaccard_threshold:
-                        alerts.append(Alert(
-                            step=step,
-                            detector=self.name,
-                            severity="info",
-                            table=table_name,
-                            message=(
-                                f"High step-to-step access overlap: "
-                                f"Jaccard={jaccard:.2f} (threshold={self._jaccard_threshold})"
-                            ),
-                            details={
-                                "signal": "jaccard",
-                                "jaccard": float(jaccard),
-                                "intersection_size": intersection,
-                                "union_size": union,
-                            },
-                        ))
-
-            # Burst detection: find IDs appearing in top-K across many recent steps
-            history = self._top_k_history[table_name]
-            if len(history) >= self._burst_window:
-                all_ids = set()
-                for s in history:
-                    all_ids |= s
-                for rid in all_ids:
-                    appearances = sum(1 for s in history if rid in s)
-                    burst_score = appearances / len(history)
-                    if burst_score >= self._burst_threshold:
-                        alerts.append(Alert(
-                            step=step,
-                            detector=self.name,
-                            severity="warning",
-                            table=table_name,
-                            message=(
-                                f"Row {rid} in top-{self._top_k} accessed for "
-                                f"{appearances}/{len(history)} consecutive steps "
-                                f"(burst={burst_score:.2f})"
-                            ),
-                            details={
-                                "signal": "burst",
-                                "row_id": int(rid),
-                                "burst_score": float(burst_score),
-                                "appearances": appearances,
-                                "window": len(history),
-                            },
-                        ))
-
+        if self._step_count < self._min_steps:
             self._prev_ids[table_name] = current_set
+            return alerts
+
+        # Jaccard similarity with previous step
+        if table_name in self._prev_ids:
+            prev_set = self._prev_ids[table_name]
+            if prev_set and current_set:
+                intersection = len(prev_set & current_set)
+                union = len(prev_set | current_set)
+                jaccard = intersection / union if union > 0 else 0.0
+
+                if jaccard > self._jaccard_threshold:
+                    alerts.append(Alert(
+                        step=step,
+                        detector=self.name,
+                        severity="info",
+                        table=table_name,
+                        message=(
+                            f"High step-to-step access overlap: "
+                            f"Jaccard={jaccard:.2f} (threshold={self._jaccard_threshold})"
+                        ),
+                        details={
+                            "signal": "jaccard",
+                            "jaccard": float(jaccard),
+                            "intersection_size": intersection,
+                            "union_size": union,
+                        },
+                    ))
+
+        # Burst detection: find IDs appearing in top-K across many recent steps
+        history = self._top_k_history[table_name]
+        if len(history) >= self._burst_window:
+            all_ids = set()
+            for s in history:
+                all_ids |= s
+            for rid in all_ids:
+                appearances = sum(1 for s in history if rid in s)
+                burst_score = appearances / len(history)
+                if burst_score >= self._burst_threshold:
+                    alerts.append(Alert(
+                        step=step,
+                        detector=self.name,
+                        severity="warning",
+                        table=table_name,
+                        message=(
+                            f"Row {rid} in top-{self._top_k} accessed for "
+                            f"{appearances}/{len(history)} consecutive steps "
+                            f"(burst={burst_score:.2f})"
+                        ),
+                        details={
+                            "signal": "burst",
+                            "row_id": int(rid),
+                            "burst_score": float(burst_score),
+                            "appearances": appearances,
+                            "window": len(history),
+                        },
+                    ))
+
+        self._prev_ids[table_name] = current_set
 
         return alerts

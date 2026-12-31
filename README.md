@@ -68,7 +68,7 @@ What the guard does and does not watch today:
 
 - It watches only tables inside an `EmbeddingBagCollection`. If it cannot hook one of them, as in a sharded model, it raises an error that names the table.
 - It ignores other embedding modules, such as `EmbeddingCollection`, without an error.
-- If several features share a table, it records only the last feature's lookups at each step.
+- It records only lookups that train the table. Evaluation passes, and forward passes without a backward pass, are not counted. If a newer batch finishes its backward pass before an older one and `guard.step()` runs in between, the older batch is not counted either.
 
 So "no alerts" says nothing about tables or lookups the guard does not watch.
 
@@ -111,7 +111,7 @@ python run_evaluation.py --sweep access_frequency
 With `log_path` set, EmbedGuard writes JSONL — one line per event:
 
 ```jsonl
-{"type": "stats", "step": 1, "table": "t_user_id", "data": {"n_accessed": 116.0, "grad_norm": 0.0887, "grad_max": 0.0091}}
+{"type": "stats", "step": 1, "table": "t_user_id", "data": {"n_lookups": 128.0, "n_accessed": 116.0, "grad_norm": 0.0887, "grad_max": 0.0091}}
 {"type": "alert", "step": 33, "detector": "access_frequency", "severity": "warning", "table": "t_item_id", "message": "Row 42 accessed 5.5x above mean (count=11, mean=2.0)"}
 ```
 
@@ -138,7 +138,8 @@ python main.py --phase all --epochs 30 --rounds 5
 ```
 src/embedguard/
   guard.py                EmbedGuard orchestrator + defense integration
-  hooks.py                EBC hook attachment (gradients + access stats)
+  observe.py              Records of which rows are looked up in training
+  hooks.py                Gradient stats for the experimental detectors
   stats.py                StatAccumulator ring buffer
   alerts.py               Alert dataclass
   log.py                  JSONL structured logger
