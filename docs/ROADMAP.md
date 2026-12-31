@@ -6,7 +6,7 @@ Work goes in order. A step without a plan needs one, reviewed and merged, before
 
 | Step | Plan | Status |
 |---|---|---|
-| 1. Package, license, CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), tasks 1-6 | In progress: tasks 1-4 done |
+| 1. Package, license, CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), tasks 1-6 | In progress: tasks 1-5 done |
 | 2. Real TorchRec in CI | [package-and-ci](plans/2026-12-29-package-and-ci.md), task 7 | Not started |
 | 3. Observe sharded models | To be written | |
 | 4. Benchmark | To be written | |

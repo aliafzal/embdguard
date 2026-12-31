@@ -121,7 +121,7 @@ def test_row_zero_is_defended(small_model, sample_kjt, sample_labels):
 
 **Produces:** `class UnobservableTableError(ValueError)`, raised by `EmbedGuard.__init__`, exported from `embedguard`
 
-- [ ] Write the failing tests. `ShardedLike` holds `embedding_bags = nn.ModuleDict({"t_item_id": nn.Module()})` with a `weight` parameter registered on the placeholder, which is how TorchRec lays out a sharded collection:
+- [x] Write the failing tests. `ShardedLike` holds `embedding_bags = nn.ModuleDict({"t_item_id": nn.Module()})` with a `weight` parameter registered on the placeholder, which is how TorchRec lays out a sharded collection:
 
 ```python
 def test_sharded_layout_is_refused():
@@ -134,9 +134,9 @@ def test_duplicate_table_names_are_refused():
         EmbedGuard(model)
 ```
 
-- [ ] A table is observable when its entry in `embedding_bags` is an `nn.EmbeddingBag`. The message names each unobservable table and says sharded models are not supported yet. Only tables selected by `table_names` are checked.
-- [ ] Verify: `pytest tests/` passes.
-- [ ] Commits: `Raise an error for tables the guard cannot observe`, `Refuse two collections that share a table name`
+- [x] A table is observable when its entry in `embedding_bags` is an `nn.EmbeddingBag`. The message names each unobservable table and says sharded models are not supported yet. Only tables selected by `table_names` are checked.
+- [x] Verify: `pytest tests/` passes.
+- [x] Commits: `Raise an error for tables the guard cannot observe`, `Refuse two collections that share a table name`
 
 ### Task 6: README example, wheel test and CI
 
