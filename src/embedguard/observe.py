@@ -4,6 +4,7 @@ from typing import Protocol
 
 import torch
 import torch.nn as nn
+from torch.distributed import ProcessGroup
 from torch.nn.parallel import DistributedDataParallel
 
 from embedguard.errors import UnobservableTableError
@@ -145,6 +146,11 @@ class ShardedObserver:
         self._queue = _LookupQueue()
         self._handles: list = []
         self._error: Exception | None = None
+
+    @property
+    def process_group(self) -> ProcessGroup:
+        """The ranks that train the model, including all replicas under 2D parallelism."""
+        return self._collection._env.process_group
 
     def attach(self) -> None:
         if self._handles:
