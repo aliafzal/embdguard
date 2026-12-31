@@ -1,6 +1,6 @@
 # EmbedGuard
 
-> **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are not supported yet. Results will return with a reproducible benchmark.
+> **Status: early development.** Earlier versions of this README reported detection scores from a synthetic test with one fixed target and equally popular items. Those scores do not hold on realistic traffic and have been removed. Do not rely on the current detectors. Sharded TorchRec models are supported, but tested on CPU only. Results will return with a reproducible benchmark.
 
 EmbedGuard watches the embedding tables of a TorchRec recommender model during training and looks for rows that are being poisoned. It attaches PyTorch hooks to `EmbeddingBagCollection` modules, records access and gradient statistics at each step, and passes them to detectors that raise alerts.
 
@@ -66,11 +66,41 @@ To watch your own model, pass it to `EmbedGuard` and call `guard.step()` after e
 
 What the guard does and does not watch today:
 
-- It watches only tables inside an `EmbeddingBagCollection`. If it cannot hook one of them, as in a sharded model, it raises an error that names the table.
-- It ignores other embedding modules, such as `EmbeddingCollection`, without an error.
+- It watches the tables inside each `EmbeddingBagCollection`, plain or sharded.
+- It refuses a model with other embedding modules, such as an `EmbeddingCollection` or a separate `nn.EmbeddingBag`, and names them in the error. To watch only the tables it can, list them in `table_names`.
+- It refuses tables whose IDs are renumbered before the lookup, because it would name the wrong rows. TorchRec's managed collision and ITEP modules do this. Any other TorchRec wrapper that is not known to keep the IDs is refused too.
+- Plain `nn.Embedding` layers are not watched and not reported, because models also use them for other things, such as positions.
 - It records only lookups that train the table. Evaluation passes, and forward passes without a backward pass, are not counted. If a newer batch finishes its backward pass before an older one and `guard.step()` runs in between, the older batch is not counted either.
 
 So "no alerts" says nothing about tables or lookups the guard does not watch.
+
+## Sharded models
+
+Shard the model first, then create the guard on every rank with the same arguments, and call `guard.step()` on every rank after each optimizer step. [`examples/sharded.py`](examples/sharded.py) is a complete example, which trains the two-tower model on two processes. Run it from the repository folder:
+
+```bash
+torchrun --nproc_per_node 2 examples/sharded.py
+```
+
+What works:
+
+- Tables sharded table-wise, column-wise, row-wise, table-row-wise, by grid or data-parallel.
+- Alerts name global row numbers, not positions within a shard.
+- The ranks combine their lookups, so all of them return the same alerts. With `log_path` set, one rank writes the log.
+
+What to know:
+
+- Each rank reports only its `top_k` most looked-up rows per table, 1000 by default. The guard warns the first time a table has more rows than that. Raise `top_k` to see more of them.
+- `AccessFrequencyDetector` and `TemporalAccessDetector` work. Keep `check_interval` at 1 for them, because they get weaker as it grows.
+- If the model is resharded, `guard.step()` raises an error. Create a new guard.
+
+What is refused with an error, besides the cases above:
+
+- Virtual tables.
+- Detectors that need weights or gradients: `EmbeddingDriftDetector` and all the experimental ones.
+- All experimental defenses.
+
+Sharded support is tested on CPU only, with two and four processes. It has not been tested on GPUs.
 
 ## Detectors
 
@@ -139,6 +169,7 @@ python main.py --phase all --epochs 30 --rounds 5
 src/embedguard/
   guard.py                EmbedGuard orchestrator + defense integration
   observe.py              Records of which rows are looked up in training
+  sync.py                 Combines the lookups of all ranks of a sharded model
   hooks.py                Gradient stats for the experimental detectors
   stats.py                StatAccumulator ring buffer
   alerts.py               Alert dataclass
@@ -164,6 +195,8 @@ src/embedguard/
     sensitivity.py         Parameter sweep analysis
     compare.py             Detector comparison framework
   examples/                Two-Tower and DLRM sample models
+examples/
+  sharded.py               Training a sharded model with the guard
 tests/
 run_evaluation.py          Top-level evaluation script
 eval_movielens.py          MovieLens-1M evaluation script
