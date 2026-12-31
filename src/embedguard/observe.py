@@ -6,6 +6,8 @@ import torch
 import torch.nn as nn
 from torch.nn.parallel import DistributedDataParallel
 
+from embedguard.errors import UnobservableTableError
+
 
 @dataclass(frozen=True)
 class LookupRecord:
@@ -137,6 +139,7 @@ class ShardedObserver:
     def __init__(self, collection: nn.Module, tables: list[str]):
         self.tables = list(tables)
         self._collection = collection
+        self._refuse_virtual_tables()
         self._lookups = list(collection._lookups)
         self._keys = [self._keys_of(lookup) for lookup in self._lookups]
         self._queue = _LookupQueue()
@@ -165,16 +168,52 @@ class ShardedObserver:
         self._handles.clear()
         self._queue.clear()
 
+    def _refuse_virtual_tables(self) -> None:
+        """Refuse tables whose row numbers are not positions in a table of fixed size.
+
+        Every rank knows the collection's table configs and its sharding plan, so every rank
+        refuses. grouped_configs would not do: it is empty on a rank that holds no tables,
+        and that rank would go on to wait for the others.
+        """
+        plan = self._collection.module_sharding_plan
+        virtual = {
+            config.name
+            for config in self._collection._embedding_bag_configs
+            if config.use_virtual_table
+            or plan[config.name].compute_kernel.endswith("_virtual_table")
+        }
+        refused = [table for table in self.tables if table in virtual]
+        if refused:
+            raise UnobservableTableError(
+                f"Cannot observe embedding tables: {', '.join(refused)}. "
+                "They are virtual tables, which are not supported."
+            )
+
     def _keys_of(self, lookup: nn.Module) -> list[_Key]:
         """List what each key of the lookup's input reads, in the order of the keys."""
         if isinstance(lookup, DistributedDataParallel):
             lookup = lookup.module
+        if not hasattr(lookup, "grouped_configs"):
+            raise UnobservableTableError(
+                f"Cannot observe embedding tables: {', '.join(self.tables)}. The lookup "
+                f"{type(lookup).__name__} has no grouped_configs, so its tables are unknown."
+            )
+        plan = self._collection.module_sharding_plan
         keys = []
         for group in lookup.grouped_configs:
             for table in group.embedding_tables:
-                shard = table.local_metadata  # None for data-parallel tables
-                row_offset, column_offset = shard.shard_offsets if shard else (0, 0)
-                counted = table.name in self.tables and column_offset == 0
+                watched = table.name in self.tables
+                shard = table.local_metadata
+                if shard is not None:
+                    row_offset, column_offset = shard.shard_offsets
+                elif not watched or plan[table.name].sharding_type == "data_parallel":
+                    row_offset, column_offset = 0, 0  # every rank holds the whole table
+                else:
+                    raise UnobservableTableError(
+                        f"Cannot observe embedding table {table.name}: its shard has no "
+                        "metadata, so global row numbers are unknown."
+                    )
+                counted = watched and column_offset == 0
                 keys += [
                     _Key(table.name, feature, row_offset, counted)
                     for feature in table.feature_names

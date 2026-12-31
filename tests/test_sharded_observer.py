@@ -9,6 +9,7 @@ import pytest
 import torch
 import torch.distributed as dist
 
+from embedguard.errors import UnobservableTableError
 from embedguard.observe import ShardedObserver
 
 from tests.helpers import examples
@@ -177,3 +178,33 @@ def check_a_hook_error_is_raised_by_collect(rank):
 
 def test_a_hook_error_is_raised_by_collect():
     run_ranks(check_a_hook_error_is_raised_by_collect, 2, 2)
+
+
+def check_refusals(rank):
+    def refused(model, words, tables=("t_a", "t_b")):
+        expect_error(
+            UnobservableTableError, words, lambda: ShardedObserver(model.module[0], list(tables))
+        )
+
+    # Only rank 1 holds the tables, and rank 0 must refuse them too
+    model = build_sharded("table_wise")
+    model.module[0]._embedding_bag_configs[1].use_virtual_table = True
+    refused(model, ["t_b", "virtual"])
+    ShardedObserver(model.module[0], ["t_a"])  # a table that is not watched does not matter
+
+    for kernel in ("ssd_virtual_table", "dram_virtual_table", "dram_ssd_virtual_table"):
+        model = build_sharded("table_wise")
+        model.module[0].module_sharding_plan["t_a"].compute_kernel = kernel
+        refused(model, ["t_a", "virtual"])
+
+    model = build_sharded("row_wise")
+    model.module[0]._lookups[0].grouped_configs[0].embedding_tables[0].local_metadata = None
+    refused(model, ["t_a", "metadata"])
+
+    model = build_sharded("row_wise")
+    del model.module[0]._lookups[0].grouped_configs
+    refused(model, ["t_a", "t_b", "grouped_configs"])
+
+
+def test_tables_that_cannot_be_observed_are_refused():
+    run_ranks(check_refusals, 2, 2)
