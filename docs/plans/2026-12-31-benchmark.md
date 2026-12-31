@@ -146,7 +146,7 @@ def item_groups(events: Events, before: float) -> dict[str, np.ndarray]: ...
   | the day after the attack | quality of the clean model (task 5) |
 
   The longest attack ends on day 75 and its quality day on day 76. The stream has 80 days, and 800 surges keep the probe's rate of 10 per day.
-- [x] `item_groups` uses positive events before the given day only: rare 1 to 5, medium 6 to 100, popular above 100, and new for items first seen in the three days before. An item in "new" is in no other group.
+- [x] `item_groups` uses positive events before the given day only: rare 1 to 5, medium 6 to 100, popular above 100, and new for items first seen in the three days before. An item in "new" is in no other group. (Task 4 changes the rule for new items.)
 - [x] Write the failing tests: same seed gives equal arrays; times are sorted; no positive event comes before its item's release; the most popular 1% of items get more than 30% of events; groups do not overlap and ignore later events; the longest attack and its quality day fit in the default stream.
 - [x] Verify: the default stream builds in under 10 seconds on one core.
 - [x] Commit: `Generate a synthetic event stream`
@@ -193,7 +193,7 @@ def test_attack_that_does_not_fit_is_refused(): ...   # day 45 for 30 days in a 
 
 ### Task 4: Replay and the two baselines
 
-**Files:** Create `replay.py`; Modify `scoring.py`; Test `tests/test_benchmark_replay.py`, `tests/test_benchmark_scoring.py`
+**Files:** Create `replay.py`; Modify `scoring.py`, `streams.py`; Test `tests/test_benchmark_replay.py`, `tests/test_benchmark_scoring.py`, `tests/test_benchmark_streams.py`
 
 **Produces:**
 
@@ -224,6 +224,7 @@ def replay(lookups, scorer, start, end, view, window=24, keep=1_000) -> Scores: 
 def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ...
 ```
 
+- [ ] **New items are those released lately.** Change `item_groups` in `streams.py`: "new" holds items with at least one positive event before the given day and a release in the three days before it (`before - 3 <= released < before`). Items released earlier go into the other groups by their count, however late they were first seen. Task 2 used the first event instead, as this plan then said. On the default streams, 68% to 81% of that group had been released earlier, while the design asks for brand-new items. The new group has 25 to 51 items per stream. The default run needs 14: 5 in the headline setting and one in each of nine others. Update the docstring.
 - [ ] **A row that scores 0 is never flagged.** Change `flag` in `scoring.py` to keep only entries that reach the threshold and score above 0. Task 1 left this out: if fewer rows are suspicious in the tuning period than the allowance has room for, the threshold is 0, and `flag` fills the rest with rows that score 0, lowest number first. `FirstSeen` on the user table had a threshold of 0 on all three streams tried. With no attack it flagged 68 real users that way at 100 flags per million. `choose_threshold` still returns 0 then, which now means every suspicious row up to the allowance. `target_rank` does not change. Say in the docstring of `Scores` that scores are never negative, and raise `ValueError` if one is.
 - [ ] `Surge` compares a row's count with `expected = max((history + 1) * n_window / (n_history + n_window), 0.05)` and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy. Never use `counts.sum()` for a total: on the guard's view it leaves out the cut lookups. Mixed with an exact `n_history`, it makes every popular row look like a surge. In review, that took surge from finding nearly every target to finding none, which would make the pass mark easier to reach.
 - [ ] **Detectors are scored on the guard's view.** At every exchange, the guard passes on only the `top_k` most looked-up rows of each rank, so a row looked up once is often left out. `reported` cuts each exchange the same way and then adds the exchanges up, for the history as well. It must call the selection that `sync.py` uses, not a copy, so that a change there reaches the benchmark. Today it is the private `_LocalCounts.of(rows, top_k, turn)`, so make it a function both can import. `turn` decides between tied rows. The guard counts it up at every exchange, so number the exchanges from the start of the stream and pass that number on. The guard's first exchange is number 1. `n_lookups` stays exact.
@@ -232,12 +233,20 @@ def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ..
 - [ ] Windows count lookups, not time, because the guard sees lookups. A last window that is not full is left out, and its lookups do not count towards the allowance.
 - [ ] `keep` limits each window to its highest-scoring rows. It must not be smaller than the largest allowance for the whole period. Raise `ValueError` if it is. A target outside `keep` has rank `None`.
 - [ ] Tuning uses the days set in task 2. Tuning targets are drawn first and removed from the pool of test targets. Fixed baselines have nothing to tune except the threshold.
-- [ ] `recall_table` takes several streams, made with different seeds, and draws its targets evenly over them. In each stream it runs the clean version once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval over streams and targets, the lowest and highest recall of a single stream, median target rank, false flags split into new and existing items, and fillers flagged. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible. Entries that score 0 do not count there either. It also splits the target's lookups into real positives, fake positives and negatives, as the design asks.
+- [ ] `recall_table` takes several streams, made with different seeds, and draws its targets evenly over them. In each stream it runs the clean version once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval over streams and targets, the lowest and highest recall of a single stream, median target rank, false flags split into new and existing items, and fillers flagged. For this split, an item is new if it was released in the three days before the scored period or during it. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible. Entries that score 0 do not count there either. It also splits the target's lookups into real positives, fake positives and negatives, as the design asks.
 - [ ] The user table is reported separately: the share of fake users flagged by `FirstSeen`, `Popularity` and `Surge`, by the same rules. It plays no part in the pass mark. `replay` therefore takes the lookups, not the events.
 - [ ] F1 is reported beside recall, with the target as the only right answer and fillers left out. It is not the headline.
 - [ ] Write the failing tests:
 
 ```python
+def test_new_items_were_released_in_the_three_days_before():
+    # in test_benchmark_streams.py, replacing the test for "first seen": an item released on day 0
+    # and first seen on day 44 is rare; one released on day 42 and seen on day 44 is new;
+    # one released on day 44 without an event is in no group. In the default stream, "new" has
+    # more than 20 items, so the existing check for more than 50 stays for the other groups only
+def test_popularity_does_not_follow_the_row_number():
+    # in test_benchmark_streams.py: ties in `flag` go to the lowest row, so popular rows must not
+    # come first. The test fails if `synthetic` leaves out the permutation
 def test_rows_scoring_zero_are_never_flagged():
     # in test_benchmark_scoring.py: eight rows at 0, two above, room for 7 -> only the two
 def test_interval_weighs_targets_equally():
@@ -270,7 +279,7 @@ def test_known_target_is_found():
 ```
 
 - [ ] Verify: 60 targets in one setting take under 60 seconds on one core. The probe took about 2 with full counts. The guard's view is slower, because it sorts every exchange.
-- [ ] Commits: `Replay what the guard reports, without training`, `Add the popularity and surge baselines`
+- [ ] Commits: `Count only recent releases as new items`, `Replay what the guard reports, without training`, `Add the popularity and surge baselines`
 
 ### Task 5: Attack success
 
