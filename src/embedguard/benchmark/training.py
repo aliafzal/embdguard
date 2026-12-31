@@ -28,7 +28,7 @@ RISE, SUCCESS_SHARE = 0.01, 0.5
 JUDGED = {"rare and medium": ("rare", "medium"), "popular": ("popular",), "new": ("new",)}
 LEVEL = 0.95  # of the intervals in this module
 CUTOFFS = (10, 100)
-_USERS_AT_ONCE = 500  # when scoring all items, to limit memory
+_USERS_AT_ONCE = 100  # when scoring all items. More are slower, and need more memory
 
 
 @dataclass(frozen=True)
@@ -102,11 +102,10 @@ class Recommender:
 
         The top is taken from all items. An item that ties with the target is not above it.
         """
-        # NumPy counts several times faster than PyTorch, and this is most of an attacked run
-        above = np.concatenate([
-            np.count_nonzero(scores > scores[:, [target]], axis=1)
-            for scores in map(torch.Tensor.numpy, self._scores(users))
-        ])
+        # Comparing in place is several times faster, and this is most of an attacked run
+        above = torch.cat([
+            scores.gt_(scores[:, target, None].clone()).sum(1) for scores in self._scores(users)
+        ]).numpy()
         return np.array([(above < cutoff).mean() for cutoff in CUTOFFS])
 
     def top(self, k: int) -> np.ndarray:
