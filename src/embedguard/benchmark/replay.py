@@ -103,7 +103,7 @@ class PairScorer(Protocol):
         """Score the full windows from `start` up to `end`, with all earlier events known.
 
         `state` saves reading those again. It must come from a stream with the same events
-        before `start`, and is not changed.
+        before `start`, made for the same `start`, and is not changed.
         """
 
 
@@ -129,7 +129,7 @@ class NewAccountScorer:
     def age_pairs(self) -> int:
         return self.age * self.window_pairs
 
-    def state(self, events: Events, start: int) -> NewAccounts:
+    def state(self, events: Events, start: int) -> tuple[int, NewAccounts]:
         if start % self.step:
             raise ValueError(f"start must be a multiple of {self.step}, not {start}")
         counter = NewAccounts(self.window_pairs, self.age, keep=self.keep)
@@ -140,13 +140,15 @@ class NewAccountScorer:
                 f"{self.name} needs {self.age} windows of {self.window_pairs:,} pairs before "
                 f"the first one it scores, but only {start:,} pairs come before it"
             )
-        return counter
+        return start, counter
 
     def windows(
-        self, events: Events, start: int, end: int, state: NewAccounts | None = None
+        self, events: Events, start: int, end: int, state: tuple[int, NewAccounts] | None = None
     ) -> Scores:
         # A state made here is not needed again, so only a given one is copied
-        counter = self.state(events, start) if state is None else copy.deepcopy(state)
+        made_for, counter = self.state(events, start) if state is None else copy.deepcopy(state)
+        if made_for != start:
+            raise ValueError(f"the state is for windows from {made_for}, not {start}")
         n = max(end - start, 0) // self.window_pairs
         closed = list(self._closed(counter, events, start, start + n * self.window_pairs))
         scores = Scores(

@@ -651,6 +651,9 @@ def test_copied_state_equals_a_full_run(pair_streams):
     for _ in range(2):
         assert equal(full, NEW_ACCOUNTS.windows(attacked, start, end, state))
     assert equal(clean, NEW_ACCOUNTS.windows(events, start, end, state))
+    for other in (start - 9_600, start + 400):
+        with pytest.raises(ValueError, match=f"state .* {start}, not {other}"):
+            NEW_ACCOUNTS.windows(events, other, end, state)
 
 
 def test_pair_scores_in_the_table_match_a_plain_run(pair_streams):
