@@ -1,5 +1,6 @@
 """Helpers for tests on sharded models: several processes on this machine, over gloo."""
 import os
+import sys
 import tempfile
 import time
 
@@ -54,6 +55,12 @@ def _run_rank(rank, fn, world_size, ranks_per_host, store):
     )
     fn(rank)
     dist.destroy_process_group()
+    # Leave without shutting Python down. A gloo thread may still be freeing a tensor, and
+    # when it then asks for Python's lock, the process aborts although the test passed.
+    # A failed rank does not get here.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def build_sharded(sharding, kernel="dense"):
