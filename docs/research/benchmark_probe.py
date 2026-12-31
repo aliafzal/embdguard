@@ -4,12 +4,13 @@
     python docs/research/benchmark_probe.py windows         surge recall by window size
     python docs/research/benchmark_probe.py streams FIRST   surge recall on five streams
     python docs/research/benchmark_probe.py cut SHARE       what the guard's top_k leaves of it
+    python docs/research/benchmark_probe.py zeros SEED      flags for rows that scored 0
     python docs/research/benchmark_probe.py intervals       width of paired bootstrap intervals
     python docs/research/benchmark_probe.py quality STREAM  models against a popularity ranking
     python docs/research/benchmark_probe.py lift STREAM     warm start, and attack success
     python docs/research/benchmark_probe.py cost            time per step with 934,057 items
 
-`quality`, `lift` and `cost` need TorchRec. Each command takes about a minute or less on one CPU core,
+`quality`, `lift` and `cost` need TorchRec. `zeros` needs the package at commit b32ac31. Each command takes about a minute or less on one CPU core,
 except `lift`, which takes a few.
 """
 import copy
@@ -204,6 +205,74 @@ def cut(share, n_targets=20, window=102_400, exchange=4096, top_k=1000, budget=1
                 f"seed {seed}  fakes {share:.1%}  {ties:7} target lookups reported "
                 f"{np.mean(seen):.2f}  surge@{budget} {found / n_targets:.2f}", flush=True
             )
+
+
+def zeros(seed, tuning_start=31, exchange=4096, per_window=24):
+    """How often a threshold is 0, and how many rows that scored 0 are flagged because of it.
+
+    Scores the guard's view of one rank with `embedguard.benchmark.scoring`, for no attack and
+    for 0.5% and 3% fake users who share one rare or medium target.
+    """
+    import torch
+
+    from embedguard.benchmark.scoring import Scores, choose_threshold, flag
+    from embedguard.sync import _LocalCounts
+
+    s, r = Scenario(seed), np.random.default_rng(seed + 7)
+    target = r.choice(np.flatnonzero((s.positives > 0) & (s.positives <= 100)))
+    size = exchange * per_window
+
+    def reported(rows, first, last, n_rows):
+        """What the guard passes on between two lookups, one exchange at a time."""
+        total = np.zeros(n_rows, int)
+        for j in range(first, last - exchange + 1, exchange):
+            part = torch.from_numpy(rows[j : j + exchange])
+            local = _LocalCounts.of(part, 1000, j // exchange + 1)
+            total[local.rows[local.top].numpy()] += local.counts[local.top].numpy()
+        return total
+
+    def score(day, rows, first, last, n_rows):
+        """The scores of each detector in the full windows between two days."""
+        begin, end = 2 * np.searchsorted(day, [first, last])
+        history, n_history = reported(rows, 0, begin, n_rows), begin
+        found = {"popularity": [], "surge": [], "first seen": []}
+        full = (end - begin) // size
+        for j in range(begin, begin + full * size, size):
+            counts = reported(rows, j, j + size, n_rows)
+            expected = np.maximum((history + 1) * size / (n_history + size), 0.05)
+            found["popularity"].append(counts)
+            found["surge"].append(surprise(counts, expected))
+            found["first seen"].append(np.where(history == 0, counts, 0))
+            history, n_history = history + counts, n_history + size
+        window, row = np.repeat(np.arange(full), n_rows), np.tile(np.arange(n_rows), full)
+        return {d: Scores(window, row, np.concatenate(v), full * size) for d, v in found.items()}
+
+    for table in ("item", "user"):
+        for share in (0, 0.005, 0.03):
+            fakes = int(USERS * share)
+            times, items, negatives = s.fakes(r, fakes, target)
+            users = np.repeat(np.arange(fakes) + USERS, FILLERS + 1)
+            pairs = ((s.item, s.negative), (items, negatives))
+            if table == "user":
+                pairs = ((s.user, s.user), (users, users))
+            n_rows = ITEMS if table == "item" else USERS + fakes
+            order = np.argsort(np.r_[s.time, times], kind="stable")
+            real = np.stack(pairs[0], 1).ravel()
+            attacked = np.concatenate([np.stack(p, 1) for p in pairs])[order].ravel()
+            tuning = score(s.time, real, tuning_start, START, n_rows)
+            test = score(np.r_[s.time, times][order], attacked, START, START + DURATION, n_rows)
+            for name, scores in test.items():
+                line = f"seed {seed}  {table}  fakes {share:.1%}  {name:10}"
+                best = np.zeros(n_rows)
+                np.maximum.at(best, scores.row, scores.score)
+                for budget in (10, 100):
+                    threshold = choose_threshold(tuning[name], budget)
+                    rows = np.array(sorted(flag(scores, threshold, budget)), int)
+                    line += (
+                        f"  @{budget} threshold {threshold:.1f}, {len(rows)} flagged, "
+                        f"{(best[rows] == 0).sum()} at 0"
+                    )
+                print(line, flush=True)
 
 
 def intervals(trials=200):
@@ -432,9 +501,11 @@ def cost(items=934_057, users=10_300, dim=64, batch=4096):
 
 if __name__ == "__main__":
     command, *values = sys.argv[1:]
-    number = {"replay": int, "streams": int, "cut": float, "quality": int, "lift": int}.get(command)
+    number = {
+        "replay": int, "streams": int, "cut": float, "zeros": int, "quality": int, "lift": int
+    }.get(command)
     commands = {
         "replay": replay, "windows": windows, "streams": streams, "cut": cut,
-        "intervals": intervals, "quality": quality, "lift": lift, "cost": cost,
+        "zeros": zeros, "intervals": intervals, "quality": quality, "lift": lift, "cost": cost,
     }
     commands[command](*map(number, values))

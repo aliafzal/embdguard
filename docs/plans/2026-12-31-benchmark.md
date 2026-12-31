@@ -193,7 +193,7 @@ def test_attack_that_does_not_fit_is_refused(): ...   # day 45 for 30 days in a 
 
 ### Task 4: Replay and the two baselines
 
-**Files:** Create `replay.py`; Test `tests/test_benchmark_replay.py`
+**Files:** Create `replay.py`; Modify `scoring.py`; Test `tests/test_benchmark_replay.py`, `tests/test_benchmark_scoring.py`
 
 **Produces:**
 
@@ -203,6 +203,7 @@ class RowScorer(Protocol):
     def score(self, counts, n_window: int, history, n_history: int) -> np.ndarray: ...
         # counts, history: reported lookups per row, in this window and before it
         # n_window, n_history: all lookups in the same periods, the unreported ones included
+        # result: never negative; 0 means not suspicious
 
 class Popularity: ...           # baseline A: the count itself
 class Surge: ...                # baseline B: Poisson surprise
@@ -223,6 +224,7 @@ def replay(lookups, scorer, start, end, view, window=24, keep=1_000) -> Scores: 
 def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ...
 ```
 
+- [ ] **A row that scores 0 is never flagged.** Change `flag` in `scoring.py` to keep only entries that reach the threshold and score above 0. Task 1 left this out: if fewer rows are suspicious in the tuning period than the allowance has room for, the threshold is 0, and `flag` fills the rest with rows that score 0, lowest number first. `FirstSeen` on the user table had a threshold of 0 on all three streams tried. With no attack it flagged 68 real users that way at 100 flags per million. `choose_threshold` still returns 0 then, which now means every suspicious row up to the allowance. `target_rank` does not change. Say in the docstring of `Scores` that scores are never negative, and raise `ValueError` if one is.
 - [ ] `Surge` compares a row's count with `expected = max((history + 1) * n_window / (n_history + n_window), 0.05)` and scores minus the log Poisson probability for counts above it, and 0 otherwise. Compute the log factorial without SciPy. Never use `counts.sum()` for a total: on the guard's view it leaves out the cut lookups. Mixed with an exact `n_history`, it makes every popular row look like a surge. In review, that took surge from finding nearly every target to finding none, which would make the pass mark easier to reach.
 - [ ] **Detectors are scored on the guard's view.** At every exchange, the guard passes on only the `top_k` most looked-up rows of each rank, so a row looked up once is often left out. `reported` cuts each exchange the same way and then adds the exchanges up, for the history as well. It must call the selection that `sync.py` uses, not a copy, so that a change there reaches the benchmark. Today it is the private `_LocalCounts.of(rows, top_k, turn)`, so make it a function both can import. `turn` decides between tied rows. The guard counts it up at every exchange, so number the exchanges from the start of the stream and pass that number on. The guard's first exchange is number 1. `n_lookups` stays exact.
 - [ ] The view stands for one rank that exchanges after every step of 2,048 positives and as many negatives, with the default `top_k`. More ranks pass on more rows. State the view in every report.
@@ -230,12 +232,18 @@ def recall_table(streams, scorers, attack_settings, view, rng) -> list[dict]: ..
 - [ ] Windows count lookups, not time, because the guard sees lookups. A last window that is not full is left out, and its lookups do not count towards the allowance.
 - [ ] `keep` limits each window to its highest-scoring rows. It must not be smaller than the largest allowance for the whole period. Raise `ValueError` if it is. A target outside `keep` has rank `None`.
 - [ ] Tuning uses the days set in task 2. Tuning targets are drawn first and removed from the pool of test targets. Fixed baselines have nothing to tune except the threshold.
-- [ ] `recall_table` takes several streams, made with different seeds, and draws its targets evenly over them. In each stream it runs the clean version once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval over streams and targets, the lowest and highest recall of a single stream, median target rank, false flags split into new and existing items, and fillers flagged. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible. It also splits the target's lookups into real positives, fake positives and negatives, as the design asks.
+- [ ] `recall_table` takes several streams, made with different seeds, and draws its targets evenly over them. In each stream it runs the clean version once and each target separately, and returns one row per detector, setting, item group and budget: recall, its interval over streams and targets, the lowest and highest recall of a single stream, median target rank, false flags split into new and existing items, and fillers flagged. Fillers are counted as neither right nor wrong. A row also gives the flags per million that the threshold alone would raise on the clean test period, so a drifting threshold is visible. Entries that score 0 do not count there either. It also splits the target's lookups into real positives, fake positives and negatives, as the design asks.
 - [ ] The user table is reported separately: the share of fake users flagged by `FirstSeen`, `Popularity` and `Surge`, by the same rules. It plays no part in the pass mark. `replay` therefore takes the lookups, not the events.
 - [ ] F1 is reported beside recall, with the target as the only right answer and fillers left out. It is not the headline.
 - [ ] Write the failing tests:
 
 ```python
+def test_rows_scoring_zero_are_never_flagged():
+    # in test_benchmark_scoring.py: eight rows at 0, two above, room for 7 -> only the two
+def test_interval_weighs_targets_equally():
+    # in test_benchmark_scoring.py: streams of 30, 10, 10 and 10 targets, and one detector wins
+    # exactly the 30. With level=0 both ends are 0.5; averaging stream means would give 0.25
+def test_first_seen_flags_nobody_without_new_users(): ...
 def test_replay_counts_every_lookup(): ...           # duplicates and row 0 included
 def test_guard_view_keeps_the_top_rows_of_each_exchange():
     # top_k=2, two exchanges: a row that is third in both is missing; full counts have it
