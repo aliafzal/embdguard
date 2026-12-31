@@ -18,6 +18,7 @@ TUNING_START, ATTACK_START = 31, 45
 GENRES, FAVOURITES = 20, 3
 FAVOURITE_SHARE = 0.8  # of a user's events; the rest follow popularity over all genres
 NEW_FOR = 3  # days since an item's release
+CAMPAIGN_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -28,11 +29,12 @@ class Events:
     user: np.ndarray
     item: np.ndarray
     negative: np.ndarray  # one random item per event
-    n_users: int
+    n_users: int  # every account there ever was
     n_items: int
     released: np.ndarray  # per item, in days
     first_seen: np.ndarray  # per item, its first positive event in days; infinity if none
     end: float  # the stream covers [0, end)
+    active_users: int  # real users active at any time
 
     def __post_init__(self):
         if not len(self.time) == len(self.user) == len(self.item) == len(self.negative):
@@ -50,10 +52,16 @@ class SyntheticConfig:
     zipf: float = 1.0  # popularity is 1 / rank ** zipf
     new_items: float = 0.05  # share of items released after the first day
     surges: int = 800  # items that become 5 to 50 times as popular for 2 to 9 days
+    arrivals: float = 0.01  # share of active users replaced by new accounts each day
+    campaigns: int = 0  # over the whole stream, each with 20 to 200 real new users for one item
 
 
 def synthetic(config: SyntheticConfig, seed: int) -> Events:
-    """A stream with skewed popularity, tastes, new items and natural surges.
+    """A stream with skewed popularity, tastes, new items, natural surges and new users.
+
+    `arrivals` changes nothing but the users. An account ends at a random time, and a new one
+    goes on with the same tastes and activity. `campaigns` only adds events, and their users do
+    not count as active.
 
     Negatives are drawn evenly from all items, so a few are not released yet. The evidence in
     docs/research/benchmark.md was measured this way.
@@ -61,6 +69,12 @@ def synthetic(config: SyntheticConfig, seed: int) -> Events:
     The default run of the benchmark uses the seeds 0 to 19. The model it trains was chosen on
     other streams, 100 to 102.
     """
+    if not config.arrivals >= 0:
+        raise ValueError(f"arrivals must be at least 0, not {config.arrivals}")
+    if config.campaigns < 0 or (config.campaigns and config.days < CAMPAIGN_DAYS + 2):
+        raise ValueError(
+            f"{config.campaigns} campaigns of {CAMPAIGN_DAYS} days do not fit in {config.days} days"
+        )
     rng = np.random.default_rng(seed)
     n_items, n_days, per_day = config.items, config.days, config.events_per_day
 
@@ -104,17 +118,55 @@ def synthetic(config: SyntheticConfig, seed: int) -> Events:
         items.append(item)
 
     time, item = np.concatenate(times), np.concatenate(items)
-    return Events(
+    # A generator of its own, so that everything but the users is the same for any rate
+    user, n_users = _with_arrivals(
+        time, np.concatenate(users), config, np.random.default_rng((seed, 1))
+    )
+    events = Events(
         time=time,
-        user=np.concatenate(users),
+        user=user,
         item=item,
         negative=rng.integers(n_items, size=len(item)),
-        n_users=config.users,
+        n_users=n_users,
         n_items=n_items,
         released=released,
         first_seen=_first_seen(time, item, n_items),
         end=float(n_days),
+        active_users=config.users,
     )
+    return _with_campaigns(events, config.campaigns, np.random.default_rng((seed, 2)))
+
+
+def _with_arrivals(
+    time: np.ndarray, user: np.ndarray, config: SyntheticConfig, rng: np.random.Generator
+) -> tuple[np.ndarray, int]:
+    """Each event's account, and how many accounts there are. `user` says who acts."""
+    n_new = rng.poisson(config.arrivals * config.days * config.users)
+    who, when = rng.integers(config.users, size=n_new), rng.random(n_new) * config.days
+    # One sorted list of (user, time). Times are below `days`, so users cannot overlap
+    span = config.days + 1.0
+    changes = np.sort(who * span + when)
+    latest = np.searchsorted(changes, user * span + time, side="right")
+    first = np.searchsorted(changes, user * span)
+    return np.where(latest > first, config.users + latest - 1, user), config.users + n_new
+
+
+def _with_campaigns(events: Events, n: int, rng: np.random.Generator) -> Events:
+    """Add harmless campaigns, in which 20 to 200 real new users come for one item.
+
+    They behave exactly like fake users with 30 proportional fillers, so only their number and
+    the item differ. This is the hardest case for a detector that counts new users.
+    """
+    from .attacks import Attack, inject  # imports this module
+
+    first_day = events.item[events.time < 1]
+    for _ in range(n):
+        item = int(rng.choice(first_day))  # in proportion to popularity
+        start = int(rng.integers(1, int(events.end) - CAMPAIGN_DAYS))
+        share = int(rng.integers(20, 201)) / events.active_users
+        campaign = Attack(item, start, share, CAMPAIGN_DAYS, 30, "proportional")
+        events, _ = inject(events, campaign, rng)
+    return events
 
 
 def item_groups(events: Events, before: float) -> dict[str, np.ndarray]:

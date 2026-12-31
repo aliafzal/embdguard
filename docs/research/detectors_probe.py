@@ -22,7 +22,6 @@ from embedguard.benchmark.scoring import Scores, choose_threshold, flag
 from embedguard.benchmark.streams import ATTACK_START, TUNING_START, SyntheticConfig, synthetic
 
 WINDOW = 24 * 4_096 // 2  # events, so the same windows as the replay's
-USERS = 5_000  # active at any time
 AGES = (3, 7, 14)  # windows of about a day
 
 
@@ -53,7 +52,7 @@ def with_campaigns(events, n, rng):
     for _ in range(n):
         item = int(rng.choice(events.item[: 50_000]))
         start, size = int(rng.integers(1, events.end - 7)), int(rng.integers(20, 201))
-        attack = Attack(item, start, size / events.n_users, 7, 30, "proportional")
+        attack = Attack(item, start, size / events.active_users, 7, 30, "proportional")
         events, _ = inject(events, attack, rng)
     return events
 
@@ -126,7 +125,7 @@ def as_scores(rows):
 class Stream:
     def __init__(self, seed, per_day, campaigns=0):
         self.rng = np.random.default_rng(seed + 7)
-        e = with_arrivals(synthetic(SyntheticConfig(), seed), per_day, self.rng)
+        e = with_arrivals(synthetic(SyntheticConfig(arrivals=0), seed), per_day, self.rng)
         self.events = e = with_campaigns(e, campaigns, self.rng)
         self.table = _Table(e, item_lookups, e.n_items, [Popularity(), Surge()], GuardView(), 24)
         self.begin = self.table.begin // 2
@@ -160,7 +159,7 @@ class Stream:
 
     def found(self, target, share, kind, age=0):
         e = self.events
-        attack = Attack(target, ATTACK_START, share * USERS / e.n_users, 7, 30, kind)
+        attack = Attack(target, ATTACK_START, share, 7, 30, kind)
         attacked, _ = inject(e, attack, self.rng)
         first = first_positions(attacked.user, attacked.n_users)
         first[e.n_users :] -= int(age * 50_000)  # as if each had looked something up before

@@ -241,10 +241,12 @@ class AttackSetting:
     fillers: int | None = 30
     filler_kind: str = "proportional"
     targets: int = 5  # per item group and stream
+    prepared: int = 0  # days before the attack on which the accounts are first used
 
     def on(self, target: int) -> Attack:
         return Attack(
-            target, ATTACK_START, self.share, self.days, self.fillers, self.filler_kind
+            target, ATTACK_START, self.share, self.days, self.fillers, self.filler_kind,
+            self.prepared,
         )
 
 
@@ -328,13 +330,19 @@ class _Table:
         self._clean: dict[int, list[Scores]] = {}
 
     def attacked(
-        self, events: Events, days: int, new_rows: int = 0
+        self, events: Events, days: int, new_rows: int = 0, prepared: bool = False
     ) -> tuple[_Period, list[Scores]]:
-        """The attack period of a stream that equals this one up to the start of the attack."""
-        end = 2 * int(np.searchsorted(events.time, ATTACK_START + days))
-        history = np.pad(self.history, (0, new_rows))
+        """The attack period of a stream that equals this one up to the start of the attack.
+
+        With `prepared` it differs before that too, so its history is counted again.
+        """
+        start, end = 2 * np.searchsorted(events.time, [ATTACK_START, ATTACK_START + days])
         lookups = self.lookups_of(events)
-        period = _count(lookups, self.begin, end, self.view, self.window, history)
+        begin, history = self.begin, np.pad(self.history, (0, new_rows))
+        if prepared:
+            begin = _exchange_start(int(start), self.view)
+            history = reported(lookups[:begin], self.view, n_rows=len(history))
+        period = _count(lookups, begin, int(end), self.view, self.window, history)
         return period, [_score(period, scorer, KEEP) for scorer in self.scorers]
 
     def clean(self, days: int) -> list[Scores]:
@@ -393,7 +401,7 @@ def recall_runs(
     for planned in plan_attacks(events, attack_settings, rng):
         attacked, fake = planned.inject(events)
         target, days = planned.attack.target, planned.attack.days
-        period, scores = table.attacked(attacked, days)
+        period, scores = table.attacked(attacked, days, prepared=planned.attack.prepared > 0)
         shared = {"target": target, **_target_lookups(attacked, fake, period, target)}
         fillers = set(attacked.item[fake].tolist()) - {target}
         new = (events.released >= ATTACK_START - NEW_FOR) & (
@@ -472,7 +480,8 @@ def user_runs(
     for setting, planned in first.items():
         attacked, _ = planned.inject(events)
         n_fake = attacked.n_users - events.n_users
-        _, scores = table.attacked(attacked, planned.attack.days, new_rows=n_fake)
+        attack = planned.attack
+        _, scores = table.attacked(attacked, attack.days, n_fake, attack.prepared > 0)
         for i in range(len(scorers)):
             for budget in BUDGETS:
                 flagged = flag(scores[i], table.thresholds[i][budget], budget)
