@@ -4,7 +4,8 @@ import torch
 import torch.nn as nn
 
 from embedguard import EmbedGuard, UnobservableTableError
-from embedguard.examples import build_ebc
+
+from tests.helpers import examples
 
 
 class ShardedLike(nn.Module):
@@ -17,6 +18,10 @@ class ShardedLike(nn.Module):
             placeholder = nn.Module()
             placeholder.register_parameter("weight", nn.Parameter(torch.zeros(4, 2)))
             self.embedding_bags[name] = placeholder
+
+
+def build_ebc(*args):
+    return examples().build_ebc(*args)
 
 
 def hook_count(model):

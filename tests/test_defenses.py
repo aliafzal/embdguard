@@ -5,17 +5,18 @@ import warnings
 
 from embedguard.alerts import Alert
 from embedguard.detectors import BaseDetector
-from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 from embedguard.guard import EmbedGuard
 from embedguard.experimental.defenses.gradient_clip import GradientClipDefense
 from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
 from embedguard.experimental.defenses.interaction_filter import InteractionFilterDefense
 
+from tests.helpers import examples
+
 
 def _make_model():
-    ebc = build_ebc(50, 100, 16, device=torch.device("cpu"))
-    tt = TwoTower(ebc, layer_sizes=[32, 16], device=torch.device("cpu"))
-    return TwoTowerTrainTask(tt)
+    ebc = examples().build_ebc(50, 100, 16, device=torch.device("cpu"))
+    tt = examples().TwoTower(ebc, layer_sizes=[32, 16], device=torch.device("cpu"))
+    return examples().TwoTowerTrainTask(tt)
 
 
 class FlagRow(BaseDetector):
@@ -32,7 +33,7 @@ class FlagRow(BaseDetector):
 
 
 def train_one_step(model, kjt, labels):
-    optimizer = make_optimizer(model)
+    optimizer = examples().make_optimizer(model)
     loss, _ = model(kjt, labels)
     optimizer.zero_grad()
     loss.backward()
@@ -47,7 +48,7 @@ class TestGradientClipDefense:
         defense.activate("t_item_id", [42], duration=5)
 
         # Forward+backward to get gradients
-        kjt = make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
+        kjt = examples().make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
         labels = torch.tensor([1.0, 0.0])
         loss, _ = model(kjt, labels)
         loss.backward()
@@ -85,7 +86,7 @@ class TestRowFreezeDefense:
         defense.apply(model)
         defense.activate("t_item_id", [42], duration=5)
 
-        kjt = make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
+        kjt = examples().make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
         labels = torch.tensor([1.0, 0.0])
         loss, _ = model(kjt, labels)
         loss.backward()
@@ -103,7 +104,7 @@ class TestRowFreezeDefense:
         defense.apply(model)
         defense.activate("t_item_id", [42], duration=5)
 
-        kjt = make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
+        kjt = examples().make_kjt(torch.tensor([0, 1]), torch.tensor([42, 10]))
         labels = torch.tensor([1.0, 0.0])
         loss, _ = model(kjt, labels)
         loss.backward()

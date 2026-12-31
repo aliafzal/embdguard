@@ -1,10 +1,11 @@
-"""The guard on real, unsharded TorchRec. Skipped where TorchRec is not installed."""
-import pytest
+"""The guard on real, unsharded TorchRec."""
+from embedguard import EmbedGuard
 
-pytest.importorskip("torchrec")
+from tests.helpers import examples
 
-from embedguard import EmbedGuard  # noqa: E402
-from embedguard.examples import build_ebc  # noqa: E402
+
+def build_ebc(*args):
+    return examples().build_ebc(*args)
 
 
 def test_examples_use_real_torchrec():

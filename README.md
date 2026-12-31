@@ -12,6 +12,17 @@ cd embdguard
 pip install .
 ```
 
+On Linux x86_64 with Python 3.10 to 3.14, this also installs TorchRec 1.9, `fbgemm-gpu` 1.9 and PyTorch 2.14, which only work together. PyPI's `fbgemm-gpu` needs the NVIDIA driver to load. On a machine without a GPU, install the CPU builds first:
+
+```bash
+pip install torch==2.14.0 fbgemm-gpu==1.9.0 torchrec==1.9.2 \
+  --index-url https://download.pytorch.org/whl/cpu \
+  --extra-index-url https://pypi.org/simple
+pip install .
+```
+
+`fbgemm-gpu` has no builds for other platforms, such as a Mac. There the package installs without TorchRec: `import embedguard` works, but the example below does not run.
+
 ## Usage
 
 This example builds a small two-tower model, trains it for 30 steps on random data, and counts the alerts:
@@ -108,8 +119,10 @@ With `log_path` set, EmbedGuard writes JSONL — one line per event:
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/
+pytest tests/ -rs
 ```
+
+Tests that need TorchRec are skipped where it is not available.
 
 ## DLAttack pipeline
 
