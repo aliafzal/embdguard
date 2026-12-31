@@ -3,6 +3,8 @@ import pytest
 import torch
 
 from embedguard import EmbedGuard
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
 from embedguard.observe import PlainObserver
 
 from tests.helpers import examples
@@ -137,3 +139,30 @@ def test_a_step_without_a_completed_lookup_pushes_no_lookup_stats(collection, tm
     first, second = log_path.read_text().splitlines()
     assert '"n_lookups": 1.0' in first
     assert "n_lookups" not in second
+
+
+@pytest.mark.parametrize("no_lookup", ["frozen", "eval", "no_backward"])
+def test_detectors_ignore_steps_without_a_completed_lookup(collection, no_lookup):
+    frequency = AccessFrequencyDetector(concentration_threshold=1.5, min_steps=1)
+    temporal = TemporalAccessDetector(burst_window=3, min_steps=1)
+    with EmbedGuard(collection) as guard:
+        guard.add_detector(frequency).add_detector(temporal)
+        look_up(collection, f0=[1, 2, 3]).backward()
+        assert guard.step() == []
+        look_up(collection, f0=[1, 4, 5]).backward()
+        guard.step()
+        counts = dict(frequency._access_counts["t"])
+        history = list(temporal._top_k_history["t"])
+
+        if no_lookup == "frozen":
+            collection.requires_grad_(False)
+        elif no_lookup == "eval":
+            collection.eval()
+        for _ in range(5):
+            loss = look_up(collection, f0=[6])
+            if no_lookup == "eval":
+                loss.backward()
+            assert guard.step() == []
+
+        assert dict(frequency._access_counts["t"]) == counts == {1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
+        assert list(temporal._top_k_history["t"]) == history

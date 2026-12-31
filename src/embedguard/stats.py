@@ -13,10 +13,12 @@ class StatAccumulator:
     def __init__(self, window_size: int = 100):
         self._window_size = window_size
         self._buffers: dict[str, collections.deque] = {}
+        self._latest: dict = {}
         self._count = 0
 
     def push(self, stats: dict) -> None:
         """Record one step's statistics."""
+        self._latest = dict(stats)
         for name, value in stats.items():
             if name not in self._buffers:
                 self._buffers[name] = collections.deque(maxlen=self._window_size)
@@ -39,6 +41,13 @@ class StatAccumulator:
             return np.array(self._buffers[stat_name])
         except ValueError:
             return list(self._buffers[stat_name])
+
+    def latest(self, stat_name: str):
+        """Return the value pushed in the latest step, or None if that step had none.
+
+        ``get(stat_name)[-1]`` may come from an older step.
+        """
+        return self._latest.get(stat_name)
 
     def rolling_mean(self, stat_name: str, n: int = None) -> float:
         """Mean of last n values (default: all in window)."""

@@ -69,3 +69,13 @@ def test_stat_names():
 
 
 import pytest  # noqa: E402 (needed for pytest.approx)
+
+
+def test_latest_ignores_older_steps():
+    acc = StatAccumulator()
+    assert acc.latest("accessed_ids") is None
+    acc.push({"accessed_ids": [1, 2]})
+    assert acc.latest("accessed_ids") == [1, 2]
+    acc.push({})
+    assert acc.latest("accessed_ids") is None
+    assert list(acc.get("accessed_ids")[-1]) == [1, 2]
