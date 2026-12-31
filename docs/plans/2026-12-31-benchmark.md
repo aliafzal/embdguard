@@ -22,7 +22,7 @@
 ## Not in this plan
 
 - The Yambda-50M loader and published results. They need their own plan, once the dataset's documentation has been read. Until then, item groups and attack dates are set for the synthetic stream only.
-- Detectors 3 to 5 of the design, the batch view and bounded-memory counting: step 5.
+- The design's other detectors, user-item pairs and bounded-memory counting: step 5.
 - Overhead figures: step 6.
 
 ## Review focus

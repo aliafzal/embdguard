@@ -73,9 +73,9 @@ One small interface, `TableObserver`, yields one record per lookup: the table, t
 - **All sharding types,** worked out from shard metadata. On two hosts the default planner uses table-row-wise and data-parallel for most tables, so refusing them would exclude typical production jobs. Global row = local ID + the shard's row offset. A shard is counted only if its column offset is 0. Data-parallel tables use offset 0 and sum over all ranks. Virtual-table kernels are refused with an error naming the table. So are tables whose IDs are renumbered before the lookup, because the guard would name the wrong rows. TorchRec's managed collision and ITEP modules do this, plain and sharded. Any TorchRec wrapper not known to keep IDs unchanged is refused.
 - **Overlapping steps:** some training pipelines look up batch i+1 before finishing batch i, so a lookup counts as complete when its gradient arrives, and `guard.step()` collects only completed lookups. An older lookup that never gets a gradient is dropped once a newer one completes.
 - **Evaluation passes** are ignored: a lookup is not recorded if its output does not require a gradient or its collection is in evaluation mode. The first test alone is not enough: after `model.eval()` without `torch.no_grad()`, outputs still require a gradient.
-- **Weights:** drift needs a separate `read_rows(table, local_ids)` for candidate rows only. It is refused on cached or key-value kernels, where weights on the host can be stale. It is built with the drift detector in step 5. Until then, detectors and defenses that need weights or gradients are refused on sharded models.
+- **Weights:** drift needs a separate `read_rows(table, local_ids)` for candidate rows only. It is refused on cached or key-value kernels, where weights on the host can be stale. It is built with the drift detector, if that is built. Until then, detectors and defenses that need weights or gradients are refused on sharded models.
 - **Across ranks:** every `sync_interval` steps, ranks combine only their top candidate rows and summary totals, never full tables, over their own process group. The exchange includes an error flag, so a failure on one rank raises on all of them instead of leaving the others waiting.
-- **Batch view:** an optional observer reads the batch before sharding and keeps user-item pairs. Per-table row IDs lose that pairing, and in a review simulation the number of distinct users reaching an item was the strongest signal.
+- **User-item pairs:** the training loop passes each batch's pairs of user and positive item to the guard. Per-table row IDs lose that pairing. An observer that reads the batch before sharding was planned first, but TorchRec's training pipelines bypass the collection's `forward`, so it could miss batches without saying so. If a detector needs pairs and gets none, the guard raises an error.
 - **Cost:** counting stays on the device with fixed-shape operations. No `unique()`, `.item()` or `.cpu()` on every step. Results are copied without blocking at `sync_interval`, so an alert may arrive a few steps late and carries the step it refers to.
 
 ### Detectors
@@ -84,11 +84,12 @@ Each detector must name rows, not just say that something is wrong. They score a
 
 1. Baseline A, popularity: the most accessed rows.
 2. Baseline B, surge: a row's lookups in the window against what its own history predicts (Poisson).
-3. Distinct users: how many different users reached an item in the window, against its history. Needs the batch view.
-4. Sustained surge: rows that stay above their own history across consecutive windows. Replaces the temporal access detector.
-5. Drift: movement of candidate rows, compared with rows of similar popularity.
+3. New accounts: how many of an item's users in the window were first seen in the last 14 windows, about two weeks, against the share of such users over all items. Needs user-item pairs. It does not see accounts that were in use for longer before the attack, and harmless campaigns that bring many new users to one item look the same to it. Every result says so.
+4. Drift: movement of candidate rows, compared with rows of similar popularity. Whether to build it is decided once the new-account detector has been measured.
 
-Surge and drift detection are known methods. We cite earlier work and claim no novelty for them. What is new here is running them inside sharded TorchRec training.
+Two detectors planned earlier are not built: distinct users per item, and surges sustained over several windows. On synthetic data they found almost no target at 10 flags per million lookups, like the surge baseline, because natural surges also bring many users and also last for days. See [`detectors.md`](../research/detectors.md). The temporal access detector moves to `embedguard.experimental`.
+
+Surge and drift detection are known methods, and we claim no novelty for any of these signals. We cite earlier work once it can be read. What is new here is running them inside sharded TorchRec training.
 
 `GradientAnomalyDetector`, `GradientDistributionDetector` and `TIADetector` move to `embedguard.experimental` until they pass the benchmark.
 
@@ -104,7 +105,8 @@ Defenses are not part of 0.1.0's supported features. `RowFreezeDefense` and `Gra
 
 - **Data:** synthetic Zipf traffic for tests, Yambda-50M for published results (10,000 users, 934,057 items, 46 million listens, Apache 2.0). Not Criteo: it documents no user or item IDs, so fake users cannot be expressed. It may serve later for scale and overhead.
 - **Training:** one pass in time order, without shuffling, because shuffling destroys the signal. The published configuration states model, batch size and negative sampling. Lookups caused by negative samples are reported separately if the pipeline can tell them apart.
-- **Attack factors:** fake users at 0.5%, 1%, 3% and 5% of real users; duration 1, 7 and 30 days; about 30 filler items, and separately as many as the median real user. Fake accounts copy the activity level and timing of real new users.
+- **Attack factors:** fake users at 0.5%, 1%, 3% and 5% of real users; duration 1, 7 and 30 days; about 30 filler items, and separately as many as the median real user. Fake accounts copy the activity level and timing of real new users. Accounts first used 7 and 21 days before the attack are tried as well, outside the headline.
+- **New real users:** in the synthetic stream, 1% of the active users are replaced by new accounts each day. Without them, any detector of new accounts would look better than it is. Streams with harmless campaigns are reported beside the headline.
 - **Fillers:** random; in proportion to popularity; bandwagon, from a fixed pool of 500 popular items; copied from a real user's history.
 - **Attack success is always measured:** HR@10 and HR@100 of the target with and without the attack. Settings where the attack gives no lift are labelled ineffective and left out of the headline, because detecting a harmless attack proves little. An attack counts as effective when HR@100 rises by at least 0.01 for at least half of its rare and medium targets, the ones the pass mark covers. Popular and new targets are judged separately. A mean rise above zero is not enough, because a few tiny rises would satisfy it. HR@10 is reported beside it: in a small trial it stayed at 0 even where HR@100 rose.
 - **Replay:** detectors that read only rows are scored by replaying lookups, without a model. They get what the guard passes on for a sharded model, not full counts. Training is needed only for attack success and for detectors that read weights. Each attacked run restarts from a checkpoint taken at the start of the attack, which gives the same weights as training straight through.
