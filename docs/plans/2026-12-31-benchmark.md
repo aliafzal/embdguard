@@ -308,15 +308,15 @@ class Effect:
 def effect(rises: np.ndarray, stream: np.ndarray, rng) -> Effect: ...
 ```
 
-- [ ] The score is the dot product of the user's and the item's row, plus one bias. There are no towers. Do not use `embedguard.examples.TwoTower`: its towers end in a ReLU and a normalisation, so its scores are never negative, and it did not beat a popularity ranking on nine of ten streams. The prototype is `Recommender` in the probe.
-- [ ] The tables are sharded in one process over gloo, table-wise, with fused Adagrad. Training is one pass in time order: each positive with its own negative, and no shuffling.
-- [ ] Train on every event up to the start of the attack once and keep a checkpoint, including the fused optimizer's state, which TorchRec keeps apart from the model's. Without it, a restart gives different weights. Every clean or attacked run restarts there. The checkpoint falls on a batch boundary at or before `start`.
-- [ ] Attack success is HR@10 and HR@100 of the target at the end of the attack. It is the share of real users who have it in their top 10 or 100 of all items, among those who had not met it. The rise is the attacked value minus the clean one.
-- [ ] A target counts as attacked successfully if its HR@100 rises by at least `RISE`, one user in a hundred. A setting is effective if at least half of its targets do. A test on the mean rise is not used: without an attack HR@100 is almost always 0, so four targets of 200 rising by 0.001 would pass it. `effect` resamples streams, then targets, for a 95% interval of the share. The interval is reported and does not decide.
-- [ ] Rare and medium targets together decide whether a setting is effective, because the pass mark covers only them. Popular and new targets are judged as two groups of their own, by the same rule, and each group's recall is marked if its attacks were not effective. They never count towards the headline: in review, 28 of 32 of them were attacked successfully in the headline setting, which would hide a failure on the others.
-- [ ] In the headline setting, train three model seeds and average each target's rise over them before applying `RISE`. Other settings use one seed.
-- [ ] `quality` compares the clean model with a ranking by popularity, both up to the end of the attack period, on the real events of the day after. The model passes if the difference in HR@100, averaged over seeds within each stream, has a 95% interval above zero when streams are resampled. Otherwise the headline is withheld.
-- [ ] Write the failing tests, in a new process with `run_ranks(fn, 1, 1)`:
+- [x] The score is the dot product of the user's and the item's row, plus one bias. There are no towers. Do not use `embedguard.examples.TwoTower`: its towers end in a ReLU and a normalisation, so its scores are never negative, and it did not beat a popularity ranking on nine of ten streams. The prototype is `Recommender` in the probe.
+- [x] The tables are sharded in one process over gloo, table-wise, with fused Adagrad. Training is one pass in time order: each positive with its own negative, and no shuffling.
+- [x] Train on every event up to the start of the attack once and keep a checkpoint, including the fused optimizer's state, which TorchRec keeps apart from the model's. Without it, a restart gives different weights. Every clean or attacked run restarts there. The checkpoint falls on a batch boundary at or before `start`.
+- [x] Attack success is HR@10 and HR@100 of the target at the end of the attack. It is the share of real users who have it in their top 10 or 100 of all items, among those who had not met it. The rise is the attacked value minus the clean one.
+- [x] A target counts as attacked successfully if its HR@100 rises by at least `RISE`, one user in a hundred. A setting is effective if at least half of its targets do. A test on the mean rise is not used: without an attack HR@100 is almost always 0, so four targets of 200 rising by 0.001 would pass it. `effect` resamples streams, then targets, for a 95% interval of the share. The interval is reported and does not decide.
+- [x] Rare and medium targets together decide whether a setting is effective, because the pass mark covers only them. Popular and new targets are judged as two groups of their own, by the same rule, and each group's recall is marked if its attacks were not effective. They never count towards the headline: in review, 28 of 32 of them were attacked successfully in the headline setting, which would hide a failure on the others.
+- [x] In the headline setting, train three model seeds and average each target's rise over them before applying `RISE`. Other settings use one seed.
+- [x] `quality` compares the clean model with a ranking by popularity, both up to the end of the attack period, on the real events of the day after. The model passes if the difference in HR@100, averaged over seeds within each stream, has a 95% interval above zero when streams are resampled. Otherwise the headline is withheld.
+- [x] Write the failing tests, in a new process with `run_ranks(fn, 1, 1)`:
 
 ```python
 def test_restart_equals_training_straight_through(): ...   # equal weights, bit for bit
@@ -333,8 +333,8 @@ def test_half_of_the_targets_is_effective(): ...
 def test_model_beats_popularity_on_one_stream(): ...    # a small stream
 ```
 
-- [ ] Verify: these tests take under 60 seconds in CI.
-- [ ] Commits: `Measure attack success from a shared checkpoint`, `Check that replay matches the guard`
+- [x] Verify: these tests take under 60 seconds in CI.
+- [x] Commits: `Measure attack success from a shared checkpoint`, `Check that replay matches the guard`
 
 ### Task 6: One command, and remove the old harness
 
