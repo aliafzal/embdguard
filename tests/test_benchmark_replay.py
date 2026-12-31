@@ -1,16 +1,44 @@
-"""Replay: what the guard reports, windows and history, and the baselines."""
+"""Replay: what the guard reports, windows and history, the baselines, and the tables."""
 import inspect
+import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import torch
 
 from embedguard import EmbedGuard, sync
+from embedguard.benchmark import replay as replay_module
 from embedguard.benchmark.replay import (
-    FirstSeen, GuardView, Popularity, Surge, describe, item_lookups, replay, reported, user_lookups,
+    AttackSetting, FirstSeen, GuardView, Popularity, Surge, describe, draw_targets, item_lookups,
+    plan_attacks, recall_table, replay, reported, user_lookups, user_table,
 )
 from embedguard.benchmark.scoring import choose_threshold, flag, target_rank
-from embedguard.benchmark.streams import ATTACK_START, Events, SyntheticConfig, synthetic
+from embedguard.benchmark.streams import (
+    ATTACK_START, TUNING_START, Events, SyntheticConfig, item_groups, synthetic,
+)
+
+# 10,000 lookups a day, and windows of 9,600
+SMALL = SyntheticConfig(
+    users=2_000, items=10_000, days=60, events_per_day=5_000, surges=0, new_items=0.3
+)
+SMALL_VIEW = GuardView(exchange=400, top_k=100)
+STRONG = AttackSetting(share=0.05, targets=2)
+
+
+@pytest.fixture(scope="module")
+def small():
+    return [synthetic(SMALL, seed) for seed in range(2)]
+
+
+def table(streams, settings=(STRONG,), view=SMALL_VIEW, scorers=None, seed=0, **options):
+    scorers = scorers or [Popularity(), Surge()]
+    return recall_table(streams, scorers, settings, view, np.random.default_rng(seed), **options)
+
+
+@pytest.fixture(scope="module")
+def small_table(small):
+    return table(small)
 
 
 class Recorder:
@@ -245,9 +273,226 @@ def test_first_seen_flags_nobody_without_new_users():
     assert flag(calm, threshold, 100) == set()
 
 
+# Targets and attacks
+
+
+def test_tuning_and_test_targets_do_not_overlap(small):
+    # So many that they would overlap by chance
+    tuning, test = draw_targets(small[0], 40, 40, np.random.default_rng(0))
+    assert set(tuning) == set(test) == {"rare", "medium", "popular", "new"}
+    for targets, before in ((tuning, TUNING_START), (test, ATTACK_START)):
+        groups = item_groups(small[0], before)
+        for name, rows in targets.items():
+            assert len(rows) == 40 and np.isin(rows, groups[name]).all()
+    rows = np.concatenate([*tuning.values(), *test.values()])
+    assert len(np.unique(rows)) == len(rows) == 320
+
+
+def test_tuning_targets_leave_the_pool_of_every_group(small):
+    # Most popular items stay popular, so the ones used for tuning are missing on day 45
+    size = len(item_groups(small[0], ATTACK_START)["popular"]) - 10
+    with pytest.raises(ValueError, match="popular targets are needed on day 45"):
+        draw_targets(small[0], 40, size, np.random.default_rng(0))
+
+
+def test_planned_attacks_use_each_target_once(small, monkeypatch):
+    used = []
+    real = replay_module.draw_targets
+
+    def recording(*args):
+        used.append(real(*args))
+        return used[-1]
+
+    monkeypatch.setattr(replay_module, "draw_targets", recording)
+    settings = [AttackSetting(targets=3), AttackSetting(days=1, filler_kind="copied", targets=1)]
+    planned = plan_attacks(small[0], settings, np.random.default_rng(0))
+    tuning, test = used[0]
+    targets = [p.attack.target for p in planned]
+    assert len(targets) == len(set(targets)) == 16
+    assert set(targets) == set(np.concatenate(list(test.values())).tolist())
+    assert not set(targets) & set(np.concatenate(list(tuning.values())).tolist())
+    assert [p.setting for p in planned] == [0, 0, 0, 1] * 4
+    assert {p.attack.start for p in planned} == {ATTACK_START}
+    assert planned[3].attack.days == 1 and planned[3].attack.filler_kind == "copied"
+    assert planned == plan_attacks(small[0], settings, np.random.default_rng(0))
+
+
+# The tables
+
+
+def test_known_target_is_found():
+    # Few new items, because their first days look like surges too
+    config = replace(SMALL, events_per_day=10_000, new_items=0.05)
+    streams = (synthetic(config, seed) for seed in range(2))
+    rows = [
+        row for row in table(streams, view=GuardView(exchange=800, top_k=200))
+        if (row["detector"], row["budget"]) == ("surge", 100)
+    ]
+    assert [row["group"] for row in rows] == ["rare", "medium", "popular", "new"]
+    for row in rows:
+        assert row["measurable"] and row["recall"] == 1.0 and row["found"] == [1] * 4
+        assert row["lowest"] == row["highest"] == 1.0 and row["interval"] == (1.0, 1.0)
+        assert row["median_rank"] < 10
+
+
+def test_table_has_a_row_per_detector_group_and_budget(small_table):
+    keys = [(row["detector"], row["group"], row["budget"]) for row in small_table]
+    assert len(keys) == len(set(keys)) == 2 * 4 * 3
+    for row in small_table:
+        assert row["view"] == describe(SMALL_VIEW)
+        assert row["setting"]["share"] == 0.05
+        assert row["streams"] == [0, 0, 1, 1] and len(row["targets"]) == 4
+    json.dumps(small_table)  # no NumPy values, for the report
+
+
+def test_unmeasurable_budget_is_not_recall_zero(small_table):
+    # 67,200 lookups allow 6 flags at 100 per million, and none at 1 or 10
+    for row in small_table:
+        assert row["measurable"] == (row["budget"] == 100)
+        for name in ("recall", "interval", "lowest", "f1", "false_new", "found"):
+            assert (row[name] is None) == (row["budget"] < 100), name
+        assert row["real_positives"] is not None  # does not depend on the budget
+
+
+def test_table_is_reproducible_and_attacks_do_not_depend_on_the_view(small, small_table):
+    # A generator of streams is read once
+    assert table(iter(small)) == small_table
+    full = table(small, view=None, window=2)
+    assert [row["targets"] for row in full] == [row["targets"] for row in small_table]
+    assert all(row["view"].startswith("full counts, not") for row in full)
+    assert all(row["reported_share"] == 1.0 for row in full)
+    assert all(0 < row["reported_share"] < 1 for row in small_table)
+
+
+def test_target_lookups_are_split_by_source(small):
+    rows = table(small, view=None, window=2, scorers=[Popularity()])
+    # Windows of 8,192 lookups, over the seven days of each attack
+    planned = {}
+    plan_rng = replay_module._child(np.random.default_rng(0))
+    for events in small:
+        for p in plan_attacks(events, [STRONG], replay_module._child(plan_rng)):
+            attacked, fake = p.inject(events)
+            begin, end = 2 * np.searchsorted(attacked.time, [45, 52])
+            begin -= begin % 4_096
+            end = begin + (end - begin) // 8_192 * 8_192
+            hit = attacked.item[begin // 2 : end // 2] == p.attack.target
+            fake = fake[begin // 2 : end // 2]
+            negative = attacked.negative[begin // 2 : end // 2] == p.attack.target
+            planned.setdefault(p.group, []).append(
+                [(hit & ~fake).sum(), (hit & fake).sum(), negative.sum()]
+            )
+    for row in rows:
+        split = [row[name] for name in ("real_positives", "fake_positives", "negatives")]
+        assert split == np.mean(planned[row["group"]], axis=0).tolist()
+        assert 80 < row["fake_positives"] <= 100  # some fall after the last full window
+
+
+def fixed_run(small, monkeypatch, scores_of, setting=replace(STRONG, targets=1)):
+    """One table with a scorer that flags chosen rows, given each stream's attack."""
+    scorer = Fixed({})
+    real = replay_module.PlannedAttack.inject
+
+    def inject(self, events):
+        attacked, fake = real(self, events)
+        scorer.scores = scores_of(self.attack.target, events, attacked, fake)
+        return attacked, fake
+
+    monkeypatch.setattr(replay_module.PlannedAttack, "inject", inject)
+    rows = table(small, settings=[setting], scorers=[scorer])
+    return [row for row in rows if row["budget"] == 100]
+
+
+def test_fillers_are_not_false_flags(small, monkeypatch):
+    def scores_of(target, events, attacked, fake):
+        fillers = np.setdiff1d(attacked.item[fake], target)
+        others = np.setdiff1d(np.arange(events.n_items), attacked.item[fake])
+        fresh = others[(events.released[others] >= 42) & (events.released[others] < 52)]
+        old = others[events.released[others] < 42]
+        later = others[events.released[others] >= 52]
+        return {int(rows[0]): 1.0 for rows in (fillers, fresh, old, later)}
+
+    rows = fixed_run(small, monkeypatch, scores_of)
+    for row in rows:
+        # Room for six flags: all four rows in the first window, and two again in the second
+        assert (row["false_new"], row["false_existing"], row["fillers_flagged"]) == (1, 2, 1)
+        assert row["recall"] == 0.0
+
+
+def test_f1_counts_misses_and_false_flags(small, monkeypatch):
+    def scores_of(target, events, attacked, fake):
+        others = np.setdiff1d(np.arange(events.n_items), attacked.item[fake])
+        return {target: 1.0, int(others[0]): 1.0}
+
+    # The clean run is scored after the first attack is made, so that target is not credited
+    rows = fixed_run(small, monkeypatch, scores_of)
+    first, *rest = rows
+    assert first["recall"] == 0.0 and first["f1"] == 0.0
+    for row in rest:
+        assert row["recall"] == 1.0
+        assert row["f1"] == pytest.approx(2 * 2 / (2 * 2 + 2))  # two hits, two false flags
+
+
+@pytest.mark.parametrize("before", [3, 0])
+def test_clean_flags_show_a_drifting_threshold(small, before):
+    class Drifting:
+        """Thirty rows are suspicious from the attack period on, and few or none before it.
+
+        With none, the threshold is 0, and rows that score 0 must not count.
+        """
+
+        name = "drifting"
+
+        def score(self, counts, n_window, history, n_history):
+            result = np.zeros(len(counts))
+            result[: before if n_history < 449_000 else 30] = 1.0
+            return result
+
+    row = table(small, scorers=[Drifting()])[2]
+    assert row["budget"] == 100
+    assert row["clean_flags_per_million"] == pytest.approx(30 / 9_600 * 1e6)
+
+
+def test_history_and_thresholds_match_a_plain_replay(small):
+    # The table keeps the counts before the attack. A replay of the whole stream must agree.
+    scorers = [Popularity(), Surge()]
+    events = small[0]
+    kept = replay_module._Table(events, item_lookups, events.n_items, scorers, SMALL_VIEW, 24)
+    planned = plan_attacks(events, [STRONG], np.random.default_rng(0))[0]
+    attacked, _ = planned.inject(events)
+    for stream, scores in ((events, kept.clean(7)), (attacked, kept.attacked(attacked, 7)[1])):
+        tuning, start, end = 2 * np.searchsorted(stream.time, [31, 45, 52])
+        for i, scorer in enumerate(scorers):
+            again = replay(item_lookups(stream), scorer, start, end, SMALL_VIEW)
+            for name in ("window", "row", "score"):
+                assert np.array_equal(getattr(scores[i], name), getattr(again, name)), name
+            assert scores[i].n_lookups == again.n_lookups
+            before = replay(item_lookups(stream), scorer, tuning, start, SMALL_VIEW)
+            assert kept.thresholds[i][100] == choose_threshold(before, 100)
+
+
 def test_one_day_attack_has_a_full_window():
     events = synthetic(SyntheticConfig(), seed=0)
     start, end = 2 * np.searchsorted(events.time, [ATTACK_START, ATTACK_START + 1])
     scores = replay(item_lookups(events), Popularity(), start, end, GuardView())
     assert scores.n_lookups == 98_304 and set(scores.window.tolist()) == {0}
     assert flag(scores, 0.0, 100) is not None and flag(scores, 0.0, 10) is None
+
+
+def test_user_table_reports_the_share_of_fake_users(small):
+    scorers = [FirstSeen(), Popularity(), Surge()]
+    settings = [replace(STRONG, share=0.002), STRONG]
+    rows = user_table(small, scorers, settings, SMALL_VIEW, np.random.default_rng(0))
+    assert len(rows) == 3 * 2 * 3
+    json.dumps(rows)
+    for row in rows:
+        assert row["table"] == "user" and row["measurable"] == (row["budget"] == 100)
+        assert (row["fakes_flagged"] is None) == (row["budget"] < 100)
+    found = {(r["detector"], r["setting"]["share"]): r for r in rows if r["budget"] == 100}
+    # Room for 6 flags, against 4 and 100 fake users
+    assert found["first seen", 0.002]["most_possible"] == 1.0
+    assert found["first seen", 0.05]["most_possible"] == pytest.approx(0.06, abs=0.011)
+    few = found["first seen", 0.05]
+    assert few["fakes_flagged"] == pytest.approx(few["most_possible"], abs=0.03)
+    for row in found.values():
+        assert 0 <= row["fakes_flagged"] <= row["most_possible"]
+        assert row["interval"][0] <= row["fakes_flagged"] <= row["interval"][1]
