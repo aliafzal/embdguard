@@ -110,6 +110,33 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 |----------|--------|-----------------|
 | `AccessFrequencyDetector` | Max/mean access count ratio | One item accessed disproportionately often |
 | `EmbeddingDriftDetector` | Per-row L2 drift from reference | Slow-and-steady weight shifts on target items |
+| `NewAccountDetector` | New accounts among an item's users, against their share over all items | Items pushed by accounts created for that purpose |
+
+### New accounts
+
+`NewAccountDetector` needs to know which user looked up which item, so the training loop passes each batch's positive pairs to the guard. It works on plain and sharded models:
+
+```python
+from embedguard.detectors.new_accounts import NewAccountDetector
+
+guard.add_detector(NewAccountDetector("t_item_id"))
+...
+optimizer.step()
+guard.record_pairs("t_item_id", users[positive], items[positive])
+alerts = guard.step()
+```
+
+Call `record_pairs` before every `guard.step()`, on every rank. A rank without positives passes empty tensors. If a call is missing, the guard raises an error.
+
+- **It detects nothing at first.** It counts pairs in windows of 49,152, over all ranks of a sharded model. For 14 windows every user looks new. In the next 14 it chooses its threshold, unless you give one. That is 1,376,256 pairs before the first possible alert, and it starts again after a restart. `detector.state` says "warming up", "calibrating" or "watching".
+- **It misses accounts prepared in advance.** An account counts as new for 14 windows, 688,128 pairs. If the fake accounts were first used longer ago than that, the detector does not see them. The closer they come to that age, the less it sees.
+- **It flags harmless campaigns.** Many real new users who come for one item look the same as an attack. If there are many campaigns, they also raise the threshold and hide attacks.
+
+Set `window_pairs` to about a day of your own positive pairs, over all ranks. The age is counted in pairs, not days: with the default and 500,000 positives a day, 14 windows last only 1.4 days, and an attacker need only prepare that far ahead. For 500,000 a day:
+
+```python
+NewAccountDetector("t_item_id", window_pairs=500_000)
+```
 
 ## Experimental
 
@@ -130,9 +157,9 @@ The benchmark adds fake accounts to a stream of events, in which real accounts a
 python -m embedguard.benchmark --data synthetic --out results/
 ```
 
-This writes `report.md` and `results.json`. The data is synthetic, so the results say nothing about real traffic. So far it scores two simple baselines, not the detectors above.
+This writes `report.md` and `results.json`. The data is synthetic, so the results say nothing about real traffic. It scores `NewAccountDetector` and two simple baselines, but not the other detectors above. The report also shows where `NewAccountDetector` fails: with accounts prepared in advance, and on streams with harmless campaigns.
 
-The full run took 22 minutes with `--jobs 4` on four CPU cores. `--jobs` sets how many streams run at the same time, with one core each. `--quick` runs two small streams in about a minute, to check that everything works. The benchmark needs TorchRec.
+The full run took 32 minutes with `--jobs 4` on four CPU cores. `--jobs` sets how many streams run at the same time, with one core each. `--quick` runs two small streams in about a minute, to check that everything works. The benchmark needs TorchRec.
 
 ## Logging
 

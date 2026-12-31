@@ -8,20 +8,20 @@ import multiprocessing
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
 
 from .replay import (
-    WINDOW, AttackSetting, FirstSeen, GuardView, Popularity, Surge, _child, recall_rows,
-    recall_runs, user_rows, user_runs,
+    WINDOW, AttackSetting, FirstSeen, GuardView, NewAccountScorer, Popularity, Scorer, Surge,
+    _child, recall_rows, recall_runs, user_rows, user_runs,
 )
-from .report import HEADLINE, headline
+from .report import HEADLINE, ONE_EACH, headline, limits
 from .streams import SyntheticConfig, synthetic
 from .training import TrainConfig, success_rows, success_runs
 
-DETECTORS = (Popularity(), Surge())
+BASELINES = (Popularity(), Surge())
 USER_DETECTORS = (FirstSeen(), Popularity(), Surge())
 
 # The headline setting first, then the others, which change one factor each
@@ -31,6 +31,7 @@ SETTINGS = (
     *(AttackSetting(days=days, targets=1) for days in (1, 30)),
     AttackSetting(fillers=None, targets=1),
     *(AttackSetting(filler_kind=kind, targets=1) for kind in ("random", "bandwagon", "copied")),
+    *(AttackSetting(prepared=days, targets=1) for days in (7, 21)),
 )
 
 
@@ -45,6 +46,13 @@ class Configuration:
     training: TrainConfig = TrainConfig()
     view: GuardView = GuardView()
     window: int = WINDOW  # exchanges
+    # The headline setting is tried again on streams with this many harmless campaigns
+    campaigns: tuple[int, ...] = (40, 200)
+
+    def detectors(self) -> tuple[Scorer, ...]:
+        """The baselines, and the new-account detector with windows as long as theirs."""
+        step = self.view.exchange // 2  # each positive comes with a negative
+        return (*BASELINES, NewAccountScorer(self.window * step, step))
 
 
 DEFAULT = Configuration()
@@ -70,11 +78,17 @@ def _run_stream(configuration: Configuration, position: int, seed: int) -> dict:
     # Full counts are windows of default exchanges. These hold as many lookups as the view's.
     full_window = c.window * c.view.exchange // GuardView().exchange
 
+    def with_campaigns(n):
+        busy = synthetic(replace(c.stream, campaigns=n), c.stream_seeds[position])
+        return recall_runs(busy, c.detectors(), [ONE_EACH], c.view, rng(), c.window)
+
     return {
-        "item": recall_runs(events, DETECTORS, c.settings, c.view, rng(), c.window),
-        "item_full_counts": recall_runs(events, DETECTORS, c.settings, None, rng(), full_window),
+        "item": recall_runs(events, c.detectors(), c.settings, c.view, rng(), c.window),
+        # Only the baselines, because a detector of pairs reads the same in both
+        "item_full_counts": recall_runs(events, BASELINES, c.settings, None, rng(), full_window),
         "user": user_runs(events, USER_DETECTORS, c.settings, c.view, rng(), c.window),
         "success": success_runs(events, c.settings, c.model_seeds, rng(), c.training),
+        "campaigns": {n: with_campaigns(n) for n in c.campaigns},
     }
 
 
@@ -99,11 +113,20 @@ def run(configuration: Configuration, seed: int, jobs: int) -> dict:
 
     success = success_rows(of("success"), c.settings, c.model_seeds, _child(interval_rng))
     results = {
-        "item": recall_rows(of("item"), DETECTORS, c.settings, c.view, _child(interval_rng)),
+        "item": recall_rows(of("item"), c.detectors(), c.settings, c.view, _child(interval_rng)),
         "item_full_counts": recall_rows(
-            of("item_full_counts"), DETECTORS, c.settings, None, _child(interval_rng)
+            of("item_full_counts"), BASELINES, c.settings, None, _child(interval_rng)
         ),
         "user": user_rows(of("user"), USER_DETECTORS, c.settings, c.view, _child(interval_rng)),
         **success,
     }
-    return {"headline": headline(results, _child(interval_rng)), **results}
+    found = headline(results, _child(interval_rng))
+    results["campaigns"] = [
+        {"campaigns": n, **row}
+        for n in c.campaigns
+        for row in recall_rows(
+            [part[n] for part in of("campaigns")], c.detectors(), [ONE_EACH], c.view,
+            _child(interval_rng),
+        )
+    ]
+    return {"headline": found, "limits": limits(results, _child(interval_rng)), **results}

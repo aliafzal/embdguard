@@ -212,12 +212,12 @@ class PairScorer(Protocol):     # beside RowScorer
         # positions of events; feeds the events before `end` in order, and scores from `start`
 ```
 
-- [ ] `NewAccountScorer` wraps `NewAccounts` in one process, in steps of 2,048 pairs. Its windows are aligned with the replay's, so both kinds of detector have the same number of lookups and the same allowance. A period does not start at a multiple of 49,152 pairs, so each period gets a run of its own, which leaves out the first `start % 49_152` pairs of the stream. This is a guard that was attached less than one window late. `start` is the replay's, a multiple of 2,048. State in the report that it reads pairs, which the guard gets in full, while the others read the guard's view.
-- [ ] The state at the start of the attack is computed once per stream and copied for each target, unless accounts were prepared earlier.
-- [ ] `recall_table` accepts both kinds. Thresholds, flag limits, credit and intervals are those of the baselines.
-- [ ] The default run adds the settings `prepared=7` and `prepared=21`, and the headline setting again on streams with 40 and with 200 campaigns, with one target per group and stream. The report has a section "Where this detector fails", which holds these rows whatever they show, next to the headline. A detector that passes is reported as "passes on synthetic data, for accounts first used less than 688,128 pairs, 14 days of this stream, before".
-- [ ] Refuse negative scores of a `RowScorer` in the same place as NaN, before `keep` is applied.
-- [ ] Write the failing tests:
+- [x] `NewAccountScorer` wraps `NewAccounts` in one process, in steps of 2,048 pairs. Its windows are aligned with the replay's, so both kinds of detector have the same number of lookups and the same allowance. A period does not start at a multiple of 49,152 pairs, so each period gets a run of its own, which leaves out the first `start % 49_152` pairs of the stream. This is a guard that was attached less than one window late. `start` is the replay's, a multiple of 2,048. State in the report that it reads pairs, which the guard gets in full, while the others read the guard's view.
+- [x] The state at the start of the attack is computed once per stream and copied for each target, unless accounts were prepared earlier.
+- [x] `recall_table` accepts both kinds. Thresholds, flag limits, credit and intervals are those of the baselines.
+- [x] The default run adds the settings `prepared=7` and `prepared=21`, and the headline setting again on streams with 40 and with 200 campaigns, with one target per group and stream. The report has a section "Where this detector fails", which holds these rows whatever they show, next to the headline. A detector that passes is reported as "passes on synthetic data, for accounts first used less than 688,128 pairs, 14 days of this stream, before".
+- [x] Refuse negative scores of a `RowScorer` in the same place as NaN, before `keep` is applied.
+- [x] Write the failing tests:
 
 ```python
 def test_scorer_equals_the_guard():
@@ -229,7 +229,7 @@ def test_limits_are_in_the_report(): ...
 def test_negative_score_outside_keep_is_refused(): ...
 ```
 
-- [ ] Expected, from the probe on other streams: recall near 1 at 10 flags in the headline setting, 0 for `prepared=21`, and between 0.1 and 0.9 with 200 campaigns. A very different result is a reason to look for a mistake, not to change a setting.
-- [ ] Verify: `--quick` still takes under 2 minutes in CI. State in the pull request how long the default run took and everything it found.
-- [ ] README: describe the detector, `record_pairs`, the warm-up and the two limits. Give the age in pairs, and say how to set `window_pairs` for one's own traffic. Publish no recall figure.
-- [ ] Commits: `Score detectors that read user and item pairs`, `Report where the new-account detector fails`
+- [x] Expected, from the probe on other streams: recall near 1 at 10 flags in the headline setting, 0 for `prepared=21`, and between 0.1 and 0.9 with 200 campaigns. A very different result is a reason to look for a mistake, not to change a setting.
+- [x] Verify: `--quick` still takes under 2 minutes in CI. State in the pull request how long the default run took and everything it found.
+- [x] README: describe the detector, `record_pairs`, the warm-up and the two limits. Give the age in pairs, and say how to set `window_pairs` for one's own traffic. Publish no recall figure.
+- [x] Commits: `Score detectors that read user and item pairs`, `Report where the new-account detector fails`
