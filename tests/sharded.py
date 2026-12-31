@@ -63,10 +63,11 @@ def _run_rank(rank, fn, world_size, ranks_per_host, store):
     os._exit(0)
 
 
-def build_sharded(sharding, kernel="dense"):
+def build_sharded(sharding, kernel="dense", features=None):
     """Return a sharded model, whose collection is `model.module[0]`.
 
-    Table `t_a` has the features f0 and f1, and `t_b` has f1. `sharding` is the name of a
+    Table `t_a` has the features f0 and f1, and `t_b` has f1, unless `features` gives
+    a dict with a list per table. `sharding` is the name of a
     sharding type, or a dict with one name per table. `kernel` applies to table-wise,
     column-wise and row-wise tables. TorchRec picks the kernel of the others.
     """
@@ -91,7 +92,7 @@ def build_sharded(sharding, kernel="dense"):
     if isinstance(sharding, str):
         sharding = dict.fromkeys(ROWS, sharding)
 
-    features = {"t_a": ["f0", "f1"], "t_b": ["f1"]}
+    features = features or {"t_a": ["f0", "f1"], "t_b": ["f1"]}
     collection = ex.EmbeddingBagCollection(
         tables=[
             ex.EmbeddingBagConfig(

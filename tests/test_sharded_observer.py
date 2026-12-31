@@ -146,14 +146,24 @@ def check_records(rank):
     look_up(model, f0=[1], f1=[2, 2, 9]).backward()
     expect(collected(observer), {("t_b", 2): 4, ("t_b", 9): 2}, "one selected table")
 
-    # Data-parallel lookups read the batch itself, whose memory may be reused
-    model = build_sharded("data_parallel")
+    # With one feature per table, in order, a data-parallel lookup reads the batch's own
+    # memory, which may be reused. A feature of two tables would make TorchRec copy it.
+    model = build_sharded("data_parallel", features={"t_a": ["f0"], "t_b": ["f1"]})
     observer = observe(model)
     observer.attach()  # attaching twice must not count twice
-    kjt = batch([1, 1, 2])
+    inputs = []
+    model.module[0]._lookups[0].register_forward_hook(
+        lambda lookup, args, output: inputs.append(args[0].values())
+    )
+    kjt = batch([1, 1, 2], [3])
     model(kjt).values().sum().backward()
-    kjt.copy_(batch([7, 8, 9]))
-    expect(collected(observer), {("t_a", 1): 4, ("t_a", 2): 2}, "a reused batch")
+    kjt.copy_(batch([7, 8, 9], [10]))
+    assert inputs[0].tolist() == [7, 8, 9, 10], "the lookup must share the batch's memory"
+    expect(
+        collected(observer),
+        {("t_a", 1): 4, ("t_a", 2): 2, ("t_b", 3): 2},
+        "a reused batch",
+    )
 
 
 def test_records_hold_the_selected_table_and_keep_their_rows():
