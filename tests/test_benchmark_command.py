@@ -283,7 +283,7 @@ def test_limits_come_from_the_right_rows():
     }
     recalls = {(0, 0): 0.6, (21, 0): 0, (0, 200): 0, (0, 40): 0.8}
     assert set(rows) == {(*case, budget) for case in recalls for budget in BUDGETS}
-    assert {case: rows[*case, 10]["recall"] for case in recalls} == recalls
+    assert {case: rows[(*case, 10)]["recall"] for case in recalls} == recalls
     assert rows[0, 0, 10]["targets"] == 200 and rows[0, 0, 1]["recall"] is None
     assert rows[0, 200, 10]["attack"] is None and rows[21, 0, 10]["attack"]["effective"]
 
