@@ -1,0 +1,112 @@
+"""Helpers for tests on sharded models: several processes on this machine, over gloo."""
+import os
+import tempfile
+import time
+
+import pytest
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+
+from tests.helpers import examples
+
+ROWS = {"t_a": 11, "t_b": 13}  # not divisible by the number of ranks, on purpose
+TIME_LIMIT = 90  # seconds
+
+
+def run_ranks(fn, world_size, ranks_per_host):
+    """Call fn(rank) in `world_size` new processes, acting as hosts of `ranks_per_host` each.
+
+    Fails the test if a rank fails, or if the ranks are not done within TIME_LIMIT.
+    `fn` must be a module-level function, because the new processes import it.
+    """
+    examples()  # skips the test if TorchRec does not load
+    with tempfile.TemporaryDirectory() as folder:
+        deadline = time.monotonic() + TIME_LIMIT
+        ranks = mp.spawn(
+            _run_rank,
+            args=(fn, world_size, ranks_per_host, os.path.join(folder, "store")),
+            nprocs=world_size,
+            join=False,
+        )
+        try:
+            # join() stops the other ranks and raises as soon as one of them fails
+            while not ranks.join(timeout=max(deadline - time.monotonic(), 0)):
+                if time.monotonic() >= deadline:
+                    pytest.fail(f"The ranks were not done after {TIME_LIMIT} seconds.")
+        finally:
+            for process in ranks.processes:
+                if process.is_alive():
+                    process.kill()
+                process.join()
+
+
+def _run_rank(rank, fn, world_size, ranks_per_host, store):
+    os.environ.update(
+        RANK=str(rank),
+        WORLD_SIZE=str(world_size),
+        LOCAL_RANK=str(rank % ranks_per_host),
+        LOCAL_WORLD_SIZE=str(ranks_per_host),
+    )
+    torch.set_num_threads(1)
+    dist.init_process_group(
+        "gloo", init_method=f"file://{store}", rank=rank, world_size=world_size
+    )
+    fn(rank)
+    dist.destroy_process_group()
+
+
+def build_sharded(sharding, kernel="dense"):
+    """Return a sharded model, whose collection is `model.module[0]`.
+
+    Table `t_a` has the features f0 and f1, and `t_b` has f1. `sharding` is the name of a
+    sharding type, or a dict with one name per table. `kernel` applies to table-wise,
+    column-wise and row-wise tables. TorchRec picks the kernel of the others.
+    """
+    from torchrec.distributed import sharding_plan as sp
+    from torchrec.distributed.embeddingbag import EmbeddingBagCollectionSharder
+    from torchrec.distributed.model_parallel import DistributedModelParallel
+    from torchrec.distributed.types import ShardingEnv, ShardingPlan
+
+    ex = examples()
+    world_size = dist.get_world_size()
+    ranks_per_host = int(os.environ["LOCAL_WORLD_SIZE"])
+    hosts = world_size // ranks_per_host
+    generators = {
+        "table_wise": lambda: sp.table_wise(rank=world_size - 1, compute_kernel=kernel),
+        "column_wise": lambda: sp.column_wise(ranks=[0, 1], compute_kernel=kernel),
+        "row_wise": lambda: sp.row_wise(compute_kernel=kernel),
+        "table_row_wise": lambda: sp.table_row_wise(host_index=hosts - 1),
+        "data_parallel": sp.data_parallel,
+        # needs two hosts, because TorchRec cannot split a table by column within one
+        "grid": lambda: sp.grid_shard(host_indexes=list(range(hosts))),
+    }
+    if isinstance(sharding, str):
+        sharding = dict.fromkeys(ROWS, sharding)
+
+    features = {"t_a": ["f0", "f1"], "t_b": ["f1"]}
+    collection = ex.EmbeddingBagCollection(
+        tables=[
+            ex.EmbeddingBagConfig(
+                name=table, num_embeddings=rows, embedding_dim=256, feature_names=features[table]
+            )
+            for table, rows in ROWS.items()
+        ],
+        device=torch.device("meta"),
+    )
+    sharder = EmbeddingBagCollectionSharder(fused_params={"learning_rate": 0.1})
+    plan = sp.construct_module_sharding_plan(
+        collection,
+        {table: generators[name]() for table, name in sharding.items()},
+        sharder=sharder,
+        local_size=ranks_per_host,
+        world_size=world_size,
+        device_type="cpu",
+    )
+    return DistributedModelParallel(
+        torch.nn.Sequential(collection),
+        env=ShardingEnv.from_process_group(dist.group.WORLD),
+        device=torch.device("cpu"),
+        plan=ShardingPlan({"0": plan}),
+        sharders=[sharder],
+    )

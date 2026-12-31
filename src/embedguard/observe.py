@@ -4,6 +4,7 @@ from typing import Protocol
 
 import torch
 import torch.nn as nn
+from torch.nn.parallel import DistributedDataParallel
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class TableObserver(Protocol):
 
 @dataclass
 class _Lookup:
-    record: LookupRecord
+    records: list[LookupRecord]
     completed: bool = False
 
 
@@ -44,8 +45,9 @@ class _LookupQueue:
     def __init__(self):
         self._lookups: list[_Lookup] = []  # in the order of the forward passes
 
-    def add(self, record: LookupRecord, output: torch.Tensor) -> None:
-        lookup = _Lookup(record)
+    def add(self, records: list[LookupRecord], output: torch.Tensor) -> None:
+        """Hold the records of one lookup, whose result is `output`."""
+        lookup = _Lookup(records)
 
         def complete(grad):
             lookup.completed = True
@@ -58,7 +60,7 @@ class _LookupQueue:
         done = [i for i, lookup in enumerate(self._lookups) if lookup.completed]
         if not done:
             return []
-        records = [self._lookups[i].record for i in done]
+        records = [record for i in done for record in self._lookups[i].records]
         self._lookups = self._lookups[done[-1] + 1:]
         return records
 
@@ -104,6 +106,106 @@ class PlainObserver:
                 rows = args[0] if args else kwargs["input"]
                 # Copy them, because the caller may reuse the batch's memory
                 rows = rows.detach().clone().flatten()
-                self._queue.add(LookupRecord(table, rows), output)
+                self._queue.add([LookupRecord(table, rows)], output)
 
         return hook
+
+
+@dataclass(frozen=True)
+class _Key:
+    """What one key of a sharded lookup's input reads."""
+
+    table: str
+    feature: str
+    row_offset: int  # add it to a row number of the shard to get the global one
+    counted: bool
+
+
+class ShardedObserver:
+    """Records the lookups of a ShardedEmbeddingBagCollection on this rank.
+
+    One lookup reads this rank's shards of several tables, and becomes one record per key
+    of its input. Row numbers are global. Each lookup of the model is recorded on one rank,
+    except that column-wise shards of the same rows all receive it, so only the shard that
+    starts at column 0 is counted. Summing over ranks gives the lookups of all batches.
+    The rules for what trains a table are those of PlainObserver.
+
+    A hook never raises, because that would leave the other ranks waiting for this one.
+    collect() raises its error instead.
+    """
+
+    def __init__(self, collection: nn.Module, tables: list[str]):
+        self.tables = list(tables)
+        self._collection = collection
+        self._lookups = list(collection._lookups)
+        self._keys = [self._keys_of(lookup) for lookup in self._lookups]
+        self._queue = _LookupQueue()
+        self._handles: list = []
+        self._error: Exception | None = None
+
+    def attach(self) -> None:
+        if self._handles:
+            return
+        for lookup, keys in zip(self._lookups, self._keys):
+            # Hook the DistributedDataParallel wrapper, not the lookup inside it
+            self._handles.append(
+                lookup.register_forward_hook(self._make_hook(keys), with_kwargs=True)
+            )
+
+    def collect(self) -> list[LookupRecord]:
+        if self._error is not None:
+            raise RuntimeError(
+                f"Could not record a lookup of a sharded model: {self._error}"
+            ) from self._error
+        return self._queue.collect()
+
+    def detach(self) -> None:
+        for handle in self._handles:
+            handle.remove()
+        self._handles.clear()
+        self._queue.clear()
+
+    def _keys_of(self, lookup: nn.Module) -> list[_Key]:
+        """List what each key of the lookup's input reads, in the order of the keys."""
+        if isinstance(lookup, DistributedDataParallel):
+            lookup = lookup.module
+        keys = []
+        for group in lookup.grouped_configs:
+            for table in group.embedding_tables:
+                shard = table.local_metadata  # None for data-parallel tables
+                row_offset, column_offset = shard.shard_offsets if shard else (0, 0)
+                counted = table.name in self.tables and column_offset == 0
+                keys += [
+                    _Key(table.name, feature, row_offset, counted)
+                    for feature in table.feature_names
+                ]
+        return keys
+
+    def _make_hook(self, keys: list[_Key]):
+        def hook(lookup, args, kwargs, output):
+            try:
+                if self._collection.training and output.requires_grad:
+                    features = args[0] if args else next(iter(kwargs.values()))
+                    records = self._records(keys, features)
+                    if records:
+                        self._queue.add(records, output)
+            except Exception as error:
+                self._error = self._error or error
+
+        return hook
+
+    @staticmethod
+    def _records(keys: list[_Key], features) -> list[LookupRecord]:
+        if not any(key.counted for key in keys):
+            return []
+        expected = [key.feature for key in keys]
+        if features.keys() != expected:
+            raise ValueError(f"it has the features {features.keys()}, not {expected}")
+        ends = features.offset_per_key()
+        values = features.values().detach()
+        # The addition also copies the rows, because the caller may reuse the batch's memory
+        return [
+            LookupRecord(key.table, values[ends[i]:ends[i + 1]].long() + key.row_offset)
+            for i, key in enumerate(keys)
+            if key.counted
+        ]
