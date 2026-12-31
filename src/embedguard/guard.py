@@ -5,6 +5,7 @@ import torch
 import torch.nn as nn
 
 from embedguard._torchrec import torchrec_import_error
+from embedguard.detectors import BaseDetector
 from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
 from embedguard.observe import LookupRecord, PlainObserver, ShardedObserver, TableObserver
@@ -26,6 +27,14 @@ def _collection_types() -> tuple[type, ...]:
 
 def _is_sharded(collection: nn.Module) -> bool:
     return isinstance(collection, _collection_types()[1:])
+
+
+def _has_sharded_tables(model: nn.Module) -> bool:
+    if not _collection_types():
+        return False
+    from torchrec.distributed.types import ShardedModule
+
+    return any(isinstance(module, ShardedModule) for module in model.modules())
 
 
 def _find_ebcs(model: nn.Module) -> dict[str, nn.Module]:
@@ -140,7 +149,10 @@ def _refuse_unwatched_tables(model: nn.Module, ebcs: dict) -> None:
     collections = set(ebcs.values())
     watched = {module for collection in collections for module in collection.modules()}
     kinds = (
-        EmbeddingBagCollectionInterface, EmbeddingCollectionInterface, ShardedModule, nn.EmbeddingBag
+        EmbeddingBagCollectionInterface,
+        EmbeddingCollectionInterface,
+        ShardedModule,
+        nn.EmbeddingBag,
     )
     unwatched = [
         f"{path or 'the model'} ({type(module).__name__})"
@@ -152,7 +164,8 @@ def _refuse_unwatched_tables(model: nn.Module, ebcs: dict) -> None:
     ]
     if unwatched:
         raise UnobservableTableError(
-            f"The model holds embedding tables that would not be watched: {', '.join(unwatched)}. "
+            "The model holds embedding tables that would not be watched: "
+            f"{', '.join(unwatched)}. "
             "To watch only some tables, name them in table_names."
         )
 
@@ -236,6 +249,7 @@ class EmbedGuard:
             (ShardedObserver if _is_sharded(ebcs[name]) else PlainObserver)(ebcs[name], tables)
             for name, tables in selected.items()
         ]
+        self._sharded = _has_sharded_tables(model)
         self._logger = JSONLLogger(log_path) if log_path else None
 
         for observer in self._observers:
@@ -249,15 +263,35 @@ class EmbedGuard:
                 self._table_stats[tname] = StatAccumulator(window_size)
 
     def add_detector(self, detector) -> "EmbedGuard":
-        """Register a detector. Returns self for chaining."""
+        """Register a detector. Returns self for chaining.
+
+        On a sharded model, raises ValueError for a detector that needs weights or gradients.
+        """
+        self._check_needs(detector)
         self._detectors.append(detector)
         return self
 
     def add_defense(self, defense) -> "EmbedGuard":
-        """Register a defense. Installs hooks and returns self for chaining."""
+        """Register a defense. Installs hooks and returns self for chaining.
+
+        On a sharded model, always raises ValueError.
+        """
+        if self._sharded:
+            raise ValueError(
+                f"The defense {defense.name} does not work on a sharded model, where the "
+                "gradient hooks that defenses use never run."
+            )
         defense.apply(self._model)
         self._defenses.append(defense)
         return self
+
+    def _check_needs(self, detector) -> None:
+        missing = sorted(getattr(detector, "needs", BaseDetector.needs) - {"rows"})
+        if self._sharded and missing:
+            raise ValueError(
+                f"The detector {detector.name} needs {' and '.join(missing)}, which the guard "
+                "cannot read on a sharded model."
+            )
 
     def step(self) -> list:
         """Call after optimizer.step(). Collects stats, runs detectors.
@@ -320,7 +354,9 @@ class EmbedGuard:
 
         The built-in access detectors get the lookups since the last scheduled check
         that they have not had yet. Other detectors still get those lookups too.
+        Refuses the same detectors as ``add_detector``.
         """
+        self._check_needs(detector)
         return detector.check(self._step_count, self._table_stats, self._model)
 
     def get_stats(self, table_name: str) -> StatAccumulator:

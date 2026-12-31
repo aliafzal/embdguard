@@ -8,7 +8,16 @@ from collections import Counter
 import torch.nn as nn
 
 from embedguard import EmbedGuard, UnobservableTableError
+from embedguard.detectors.access_frequency import AccessFrequencyDetector
+from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
+from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.experimental.defenses.gradient_clip import GradientClipDefense
+from embedguard.experimental.defenses.interaction_filter import InteractionFilterDefense
+from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
+from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
+from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 
+from tests.helpers import examples
 from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
 
 
@@ -95,3 +104,32 @@ def check_a_refused_model_is_left_untouched(rank):
 
 def test_a_refused_sharded_model_is_left_untouched():
     run_ranks(check_a_refused_model_is_left_untouched, 2, 2)
+
+
+def check_what_needs_weights_or_gradients_is_refused(rank):
+    from embedguard.experimental.detectors.tia import TIADetector  # needs pandas
+
+    model = build_sharded("row_wise")
+    weights = [EmbeddingDriftDetector(), TIADetector(watch_items=[1], train_df=None)]
+    gradients = [GradientAnomalyDetector(), GradientDistributionDetector()]
+    with EmbedGuard(model) as guard:
+        for need, detectors in (("weights", weights), ("gradients", gradients)):
+            for detector in detectors:
+                for use in (guard.add_detector, guard.run_detector):
+                    words = [detector.name, need, "sharded"]
+                    expect_error(ValueError, words, lambda: use(detector))
+        for defense in (GradientClipDefense(), RowFreezeDefense(), InteractionFilterDefense()):
+            expect_error(ValueError, [defense.name, "sharded"], lambda: guard.add_defense(defense))
+
+        guard.add_detector(AccessFrequencyDetector()).add_detector(TemporalAccessDetector())
+        look_up(model, f0=[1]).backward()
+        expect(guard.step(), [], "no refused detector or defense was added")
+
+    # Also when the guard watches only the unsharded collection of the model
+    mixed = nn.ModuleDict({"sharded": model, "plain": examples().build_ebc(5, 5, 4)})
+    with EmbedGuard(mixed, table_names=["t_item_id"]) as guard:
+        expect_error(ValueError, ["weights"], lambda: guard.add_detector(weights[0]))
+
+
+def test_drift_gradient_detectors_and_defenses_are_refused_on_a_sharded_model():
+    run_ranks(check_what_needs_weights_or_gradients_is_refused, 2, 2)
