@@ -133,10 +133,10 @@ def synthetic(config: SyntheticConfig, seed: int) -> Events: ...
 def item_groups(events: Events, before: float) -> dict[str, np.ndarray]: ...
 ```
 
-- [ ] Start from `make_stream` in the probe: Zipf popularity, 20 genres with three favourites per user, items released later, and natural surges of 5 to 50 times lasting 2 to 9 days.
-- [ ] Negatives are drawn from all items, so a few are not released yet. The evidence was measured this way. Say so in the docstring.
-- [ ] The default run uses the seeds 0 to 19. The model was chosen on other streams, 100 to 102.
-- [ ] The calendar is the same for every duration, in days from the start of the stream:
+- [x] Start from `make_stream` in the probe: Zipf popularity, 20 genres with three favourites per user, items released later, and natural surges of 5 to 50 times lasting 2 to 9 days.
+- [x] Negatives are drawn from all items, so a few are not released yet. The evidence was measured this way. Say so in the docstring.
+- [x] The default run uses the seeds 0 to 19. The model was chosen on other streams, 100 to 102.
+- [x] The calendar is the same for every duration, in days from the start of the stream:
 
   | Days | Use |
   |---|---|
@@ -146,10 +146,10 @@ def item_groups(events: Events, before: float) -> dict[str, np.ndarray]: ...
   | the day after the attack | quality of the clean model (task 5) |
 
   The longest attack ends on day 75 and its quality day on day 76. The stream has 80 days, and 800 surges keep the probe's rate of 10 per day.
-- [ ] `item_groups` uses positive events before the given day only: rare 1 to 5, medium 6 to 100, popular above 100, and new for items first seen in the three days before. An item in "new" is in no other group.
-- [ ] Write the failing tests: same seed gives equal arrays; times are sorted; no positive event comes before its item's release; the most popular 1% of items get more than 30% of events; groups do not overlap and ignore later events; the longest attack and its quality day fit in the default stream.
-- [ ] Verify: the default stream builds in under 10 seconds on one core.
-- [ ] Commit: `Generate a synthetic event stream`
+- [x] `item_groups` uses positive events before the given day only: rare 1 to 5, medium 6 to 100, popular above 100, and new for items first seen in the three days before. An item in "new" is in no other group.
+- [x] Write the failing tests: same seed gives equal arrays; times are sorted; no positive event comes before its item's release; the most popular 1% of items get more than 30% of events; groups do not overlap and ignore later events; the longest attack and its quality day fit in the default stream.
+- [x] Verify: the default stream builds in under 10 seconds on one core.
+- [x] Commit: `Generate a synthetic event stream`
 
 ### Task 3: Attacks
 
