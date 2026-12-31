@@ -58,6 +58,7 @@ def rank_device() -> torch.device:
 - [ ] Any other value of the variable raises `ValueError` that names both allowed values.
 - [ ] With `cuda`, `run_ranks` starts the group with `nccl` and calls `torch.cuda.set_device` first. GPUs are numbered by global rank, because all "hosts" of a test are on one machine, while `LOCAL_RANK` starts again on each. With `cpu`, nothing changes.
 - [ ] With `cuda` and fewer than two GPUs, `run_ranks` fails with a message that says how many there are. With two or more, but fewer than `world_size`, it skips.
+- [ ] With `cuda`, `run_ranks` also fails if TorchRec does not load. Today it calls `examples()` first, which skips.
 - [ ] `build_sharded` passes the device to `device_type`, `DistributedModelParallel` and nothing else. The collection stays on `meta`. `batch` and the `KeyedJaggedTensor` in `check_rows_match_the_batches` are created on `rank_device()`.
 - [ ] Look for tensors that the other files pass to the guard, `combine` or `NewAccounts`. The code moves pairs and rows to the exchange's device itself, and a test that passes CPU tensors to it checks that, so leave those as they are. `CPU` in `test_sync.py` must become `rank_device()` wherever it reaches `combine`, because NCCL cannot exchange CPU tensors.
 - [ ] `TIME_LIMIT` is 300 seconds with `cuda`, because starting CUDA in every process takes longer. This number is a guess.
@@ -67,6 +68,8 @@ def rank_device() -> torch.device:
 ```python
 def test_gpus_are_asked_for_but_missing(monkeypatch):
     # DEVICE "cuda" and 0 or 1 GPUs: pytest.fail.Exception that contains the number
+def test_torchrec_that_does_not_load_fails_with_cuda(monkeypatch):
+    # DEVICE "cuda" and examples() skips: pytest.fail.Exception. With "cpu" it still skips
 def test_more_ranks_than_gpus_is_skipped(monkeypatch):
     # DEVICE "cuda", 2 GPUs, world_size 4: pytest.skip.Exception that contains "4" and "2"
 def test_unknown_device_is_refused(): ...
@@ -85,15 +88,16 @@ The old `kaggle/gpu-test` checks plain PyTorch and the stand-ins of `dlattack_re
 - [ ] Cells, in this order. Each runs its command with `subprocess.run(..., check=True)`, so that the notebook stops at the first failure:
   1. Stop with a clear message unless `nvidia-smi -L` lists two GPUs.
   2. Clone the repository. Print the commit.
-  3. Create a new virtual environment and install `.[dev]` there, so that what the machine already has cannot mix with it. Print the versions of Python, torch, torchrec and fbgemm-gpu, and `torch.cuda.is_available()`, which must be true.
-  4. Run the first Python block of the README, taken out as in the `wheel` job of `test.yml`.
-  5. Run `torchrun --nproc_per_node 2 examples/sharded.py`. It picks NCCL by itself if there are two GPUs.
-  6. Run the files of task 2 with `EMBEDGUARD_TEST_DEVICE=cuda` and `pytest -rs`.
-  7. Print a summary to copy into an issue: the commit, the versions, the GPU names, and the last line of each step, skipped tests included.
-- [ ] `examples/sharded.py` says at the end which backend and device it used, so that step 5 cannot pass on the CPU unnoticed. The notebook checks for `nccl` in the output. The existing test accepts the new line and checks for `gloo`.
+  3. Create a new virtual environment and install `.[dev]` there, so that what the machine already has cannot mix with it. Print the versions of Python, torch, torchrec and fbgemm-gpu.
+  4. In that environment, stop unless `torch.cuda.is_available()` is true and `torch.cuda.device_count()` is at least 2. Nothing else belongs in this cell, because a check without a GPU leaves it out.
+  5. Run the first Python block of the README, taken out as in the `wheel` job of `test.yml`.
+  6. Run `torchrun --nproc_per_node 2 examples/sharded.py`. It picks NCCL by itself if there are two GPUs.
+  7. Run the files of task 2 with `EMBEDGUARD_TEST_DEVICE=cuda` and `pytest -rs`.
+  8. Print a summary to copy into an issue: the commit, the versions, the GPU names, and the last line of each step, skipped tests included.
+- [ ] `examples/sharded.py` says at the end which backend and device it used, so that cell 6 cannot pass on the CPU unnoticed. The notebook checks for `nccl` in the output. The existing test accepts the new line and checks for `gloo`.
 - [ ] `kaggle/two-gpu-check/README.md`: how to run it in five lines. It needs the accelerator with two GPUs, and internet access. Kaggle's Python version and driver were not checked. If Python is not 3.10 to 3.14, the install fails, and that is not a fault of the package.
-- [ ] Test, without a GPU: the notebook is valid JSON without stored outputs, every code cell compiles, and every test file it names exists.
+- [ ] Test, without a GPU: the notebook is valid JSON without stored outputs, every code cell compiles, every test file it names exists, and the check for CUDA is in a cell without any other command.
 - [ ] README: keep "tested on CPU only". Only the owner's result changes that sentence. Link to the notebook for whoever wants to check.
 - [ ] Set step 6a in the roadmap to "Waits for the owner to run the notebook".
-- [ ] Verify: `pytest tests/ -rs` passes. The Reviewer runs cells 2 to 4 as a script on the CPU, with the stand-in driver library.
+- [ ] Verify: `pytest tests/ -rs` passes. The Reviewer runs cells 2, 3 and 5 as a script on the CPU, with the stand-in driver library. Cells 1 and 4 must fail there, each with its message: check that too, on its own. The notebook has no switch to leave them out.
 - [ ] Commits: `Say which backend the sharded example uses`, `Add a notebook that checks two GPUs`

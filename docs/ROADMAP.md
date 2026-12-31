@@ -12,7 +12,7 @@ Work goes in order. A step without a plan needs one, reviewed and merged, before
 | 4a. Benchmark on synthetic data | [benchmark](plans/2026-12-31-benchmark.md) | Done |
 | 4b. Yambda-50M loader and published results | To be written, once the dataset's documentation can be read | Waits for access to `huggingface.co` |
 | 5a. New-account detector, measured against both baselines | [detectors](plans/2026-12-31-detectors.md) | Done |
-| 5b. Drift detector | [Not built](research/drift.md): it misses the pass mark | Done |
+| 5b. Drift detector | [Not in 0.1.0](research/drift.md). Decide again on real data, after step 4b | Done |
 | 6a. Two-GPU check, drift detector to `experimental` | [release-preparation](plans/2026-12-31-release-preparation.md) | |
 | 6b. README from measured results, release 0.1.0 | To be written after step 4b | |
 

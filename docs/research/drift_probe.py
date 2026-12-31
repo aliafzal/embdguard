@@ -6,9 +6,11 @@ Synthetic data only. Run from the repository folder, with TorchRec installed:
     python docs/research/drift_probe.py weak 220        # 1%
     python docs/research/drift_probe.py prepared 220    # 3%, accounts first used 21 days before
     python docs/research/drift_probe.py campaigns 220   # 3%, with 200 harmless campaigns
+    python docs/research/drift_probe.py weak-prepared 220   # 1%, accounts first used 21 days before
 
-Each takes a minute or two on one core. The model is the benchmark's. Its item table is read in
-full after every window, which is more than a guard could do and favours drift.
+Each takes a minute or two on one core. The model is the benchmark's. Most scores read its whole
+item table after every window, which is more than a guard could do and favours drift. Those
+marked "guard" read only what a guard could: see `sustained_scores`.
 """
 import sys
 import time
@@ -19,7 +21,7 @@ import torch
 from embedguard.benchmark.attacks import Attack, fake_users, inject
 from embedguard.benchmark.replay import (
     KEEP, GuardView, NewAccountScorer, Popularity, Surge, _highest, _Table, draw_targets,
-    item_lookups,
+    item_lookups, reported,
 )
 from embedguard.benchmark.scoring import Scores, choose_threshold, flag
 from embedguard.benchmark.streams import (
@@ -31,6 +33,9 @@ BATCH, WINDOW, DAYS, PREPARED = 2_048, 49_152, 7, 21
 BUDGETS = (10, 100)
 GROUP = 200  # rows that a row is compared with
 SPANS = (1, 3)  # windows over which a row's movement is measured
+LASTING = 3  # windows in each of which a row has to stand out, for the sustained scores
+# Windows before the first scored one. The guard needs one more, to have read a row before it moves
+SPARE = max(*SPANS, LASTING)
 
 
 def unusual(value, *features, counted=False):
@@ -91,6 +96,49 @@ def drift_scores(weights, counts, history, first):
     return {name: as_scores(rows) for name, rows in out.items()}
 
 
+def sustained_scores(weights, counts, passed, history, passed_history, first):
+    """Scores of rows that stand out in each of the last `LASTING` windows, by the lowest.
+
+    `passed` and `passed_history` are the counts that a guard passes on. In its view a row is
+    scored in a window only if it was passed on in that window and in the one before, because
+    otherwise its weights were not read when the window began. The rows it is compared with, and
+    its past lookups, are limited in the same way.
+    """
+    single = {}
+    before = history + np.concatenate([[np.zeros_like(history)], np.cumsum(counts, 0)[:-1]])
+    known = passed_history + np.concatenate(
+        [[np.zeros_like(history)], np.cumsum(passed, 0)[:-1]]
+    )
+
+    def add(name, seen, value):
+        score = np.zeros(len(history))
+        score[seen] = value
+        single.setdefault(name, []).append(score)
+
+    for k in range(first - LASTING + 1, len(counts)):
+        size = np.linalg.norm(weights[k + 1] - weights[k], axis=1)
+        seen = np.flatnonzero(counts[k])
+        n, past = counts[k][seen], before[k][seen]
+        add("drift", seen, unusual(size[seen], past))
+        add("movement", seen, size[seen])
+        add("lookups", seen, unusual(n, past, counted=True))
+        add("surge", seen, Surge().score(counts[k], 2 * WINDOW, before[k], before[k].sum())[seen])
+        seen = np.flatnonzero((passed[k] > 0) & (passed[k - 1] > 0))
+        n, past = passed[k][seen], known[k][seen]
+        add("drift, guard", seen, unusual(size[seen], past))
+        add("movement, guard", seen, size[seen])
+        add("lookups, guard", seen, unusual(n, past, counted=True))
+    out = {}
+    for name, scores in single.items():
+        out[f"lowest of {LASTING}: {name}"] = [
+            np.minimum.reduce(scores[i - LASTING + 1 : i + 1])
+            for i in range(LASTING - 1, len(scores))
+        ]
+        if name.startswith("movement"):
+            out[f"{name}, 1"] = scores[LASTING - 1 :]
+    return {name: as_scores(rows) for name, rows in out.items()}
+
+
 def as_scores(rows):
     kept = [_highest(score, KEEP) for score in rows]
     return Scores(
@@ -114,14 +162,12 @@ class Stream:
         self.model.train(e, 0, self.early)
         self.early_state = self.model.save()
         begin, end = self.position(e, TUNING_START), self.position(e, ATTACK_START)
-        spare = max(SPANS) - 1  # windows before the first scored one
-        self.model.train(e, self.early, begin - spare * WINDOW)
+        self.model.train(e, self.early, begin - SPARE * WINDOW)
         n = (end - begin) // WINDOW
-        clean = self.follow(e, begin - spare * WINDOW, n + spare)
+        clean = self.follow(e, begin - SPARE * WINDOW, n + SPARE)
         self.model.restore(self.early_state)  # the windows need not end where the attack starts
-        self.model.train(e, self.early, end - spare * WINDOW)
-        self.state, self.start = self.model.save(), end - spare * WINDOW
-        self.spare = spare
+        self.model.train(e, self.early, end - SPARE * WINDOW)
+        self.state, self.start = self.model.save(), end - SPARE * WINDOW
         self.thresholds = {
             name: {b: choose_threshold(s, b) for b in BUDGETS} for name, s in clean.items()
         }
@@ -136,17 +182,27 @@ class Stream:
         """Train on `n` windows from `first` and score all but the spare ones."""
         rows = item_lookups(events)
         history = np.bincount(rows[: 2 * first], minlength=events.n_items)
-        weights, counts = [self.model.items.numpy().copy()], []
+        weights, counts, passed = [self.model.items.numpy().copy()], [], []
+
+        def view(begin, end):  # in lookups. Exchanges are as long as a batch, so none is split
+            turn = begin // GuardView().exchange + 1
+            return reported(rows[begin:end], GuardView(), turn, events.n_items)
+
         for j in range(first, first + n * WINDOW, WINDOW):
             self.model.train(events, j, j + WINDOW)
             weights.append(self.model.items.numpy().copy())
             counts.append(np.bincount(rows[2 * j : 2 * (j + WINDOW)], minlength=events.n_items))
-        return drift_scores(weights, np.array(counts), history, max(SPANS) - 1)
+            passed.append(view(2 * j, 2 * (j + WINDOW)))
+        counts, passed = np.array(counts), np.array(passed)
+        return {
+            **drift_scores(weights, counts, history, SPARE),
+            **sustained_scores(weights, counts, passed, history, view(0, 2 * first), SPARE),
+        }
 
     def attack_period(self, events, prepared=False):
         """Scores from the start of the attack. The model must have been trained up to it."""
         begin = self.position(events, ATTACK_START)
-        first = begin - self.spare * WINDOW
+        first = begin - SPARE * WINDOW
         if prepared:
             self.model.restore(self.early_state)
             self.model.train(events, self.early, first)
@@ -154,7 +210,7 @@ class Stream:
             assert first == self.start
             self.model.restore(self.state)
         n = (int(np.searchsorted(events.time, ATTACK_START + DAYS)) - begin) // WINDOW
-        return self.follow(events, first, n + self.spare)
+        return self.follow(events, first, n + SPARE)
 
     def found(self, target, share, prepared=0):
         attack = Attack(target, ATTACK_START, share, DAYS, 30, "proportional", prepared)
@@ -192,7 +248,7 @@ def attacks(seed, share=0.03, prepared=0, campaigns=0):
 
 COMMANDS = {
     "headline": {}, "weak": {"share": 0.01}, "prepared": {"prepared": PREPARED},
-    "campaigns": {"campaigns": 200},
+    "campaigns": {"campaigns": 200}, "weak-prepared": {"share": 0.01, "prepared": PREPARED},
 }
 
 
