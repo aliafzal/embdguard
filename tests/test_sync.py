@@ -19,9 +19,9 @@ from embedguard.observe import ShardedObserver, process_group_of
 from embedguard.sync import combine, exchange_device, mix
 
 from tests.helpers import examples
-from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
-
-CPU = torch.device("cpu")
+from tests.sharded import (
+    build_sharded, expect, expect_error, look_up, over_ranks, rank_device, run_ranks
+)
 
 
 def on_every_rank(value):
@@ -71,7 +71,7 @@ def check_missed_at_most_holds(rank):
         smallest = sorted(mine.values())[-top_k] if len(mine) > top_k else 0
 
         local = {"t_a": rows, "t_b": rows[:1]}
-        totals = combine(local, None, top_k, dist.group.WORLD, CPU)["t_a"]
+        totals = combine(local, None, top_k, dist.group.WORLD, rank_device())["t_a"]
         found = counts_of(totals)
         expect(found, {row: true[row] for row in found}, "counts are exact")
         order = sorted(found, key=lambda row: (-found[row], row))
@@ -90,7 +90,7 @@ def test_missed_at_most_holds():
 
 def check_error_on_one_rank_raises_on_all(rank):
     def failing(rows, error, group=dist.group.WORLD):
-        return lambda: combine({"t_a": rows}, error, 10, group, CPU)
+        return lambda: combine({"t_a": rows}, error, 10, group, rank_device())
 
     rows = torch.tensor([1, 2])
     mine = ["it broke"] if rank == 1 else []
@@ -106,7 +106,7 @@ def check_error_on_one_rank_raises_on_all(rank):
     if rank == 1:
         expect_error(RuntimeError, ["rank 1"], failing(rows, "it broke", group))
     # Nothing was left waiting in the group
-    totals = combine({"t_a": rows}, None, 10, dist.group.WORLD, CPU)
+    totals = combine({"t_a": rows}, None, 10, dist.group.WORLD, rank_device())
     expect(counts_of(totals["t_a"]), {1: 2, 2: 2}, "after the errors")
 
 
@@ -265,7 +265,8 @@ def check_tied_rows_take_turns(rank):
     # Both ranks see the same 60 rows once, and send 6 of them
     rows = torch.arange(60)
     turns = [
-        combine({"t_a": rows}, None, 6, dist.group.WORLD, CPU, turn)["t_a"] for turn in range(100)
+        combine({"t_a": rows}, None, 6, dist.group.WORLD, rank_device(), turn)["t_a"]
+        for turn in range(100)
     ]
     seen_rows = Counter(row for totals in turns for row in totals.rows.tolist())
     expect(sorted(seen_rows), rows.tolist(), "rows that were seen at least once")
@@ -280,7 +281,7 @@ def check_tied_rows_take_turns(rank):
     # A higher count always goes first
     more = torch.cat([rows, torch.tensor([59])])
     for turn in range(20):
-        totals = combine({"t_a": more}, None, 6, dist.group.WORLD, CPU, turn)["t_a"]
+        totals = combine({"t_a": more}, None, 6, dist.group.WORLD, rank_device(), turn)["t_a"]
         expect(int(totals.rows[0]), 59, "the most looked-up row")
 
 

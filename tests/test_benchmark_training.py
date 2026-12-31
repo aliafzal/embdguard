@@ -1,6 +1,7 @@
 """Attack success: the shared checkpoint, hit rates, and when a setting counts as effective.
 
 The functions named `check_*` run in a new process, because a model needs a process group.
+It is always on the CPU, because the benchmark trains there.
 pytest does not rewrite their assertions, so they carry their own messages.
 """
 from collections import Counter
@@ -82,7 +83,7 @@ def check_restart_equals_training_straight_through(rank):
 
 
 def test_restart_equals_training_straight_through():
-    run_ranks(check_restart_equals_training_straight_through, 1, 1)
+    run_ranks(check_restart_equals_training_straight_through, 1, 1, "cpu")
 
 
 def check_observer_records_every_lookup(rank):
@@ -103,7 +104,7 @@ def check_observer_records_every_lookup(rank):
 
 
 def test_observer_records_every_lookup():
-    run_ranks(check_observer_records_every_lookup, 1, 1)
+    run_ranks(check_observer_records_every_lookup, 1, 1, "cpu")
 
 
 class Keep(BaseDetector):
@@ -142,7 +143,7 @@ def check_guard_reports_what_replay_scores(rank):
 
 @pytest.mark.filterwarnings("ignore:More rows were looked up")
 def test_guard_reports_what_replay_scores():
-    run_ranks(check_guard_reports_what_replay_scores, 1, 1)
+    run_ranks(check_guard_reports_what_replay_scores, 1, 1, "cpu")
 
 
 def check_hit_rate_on_a_hand_made_model(rank):
@@ -163,7 +164,7 @@ def check_hit_rate_on_a_hand_made_model(rank):
 
 
 def test_hit_rate_on_a_hand_made_model():
-    run_ranks(check_hit_rate_on_a_hand_made_model, 1, 1)
+    run_ranks(check_hit_rate_on_a_hand_made_model, 1, 1, "cpu")
 
 
 def check_model_beats_popularity_on_one_stream(rank):
@@ -205,7 +206,7 @@ def check_model_beats_popularity_on_one_stream(rank):
 
 
 def test_model_beats_popularity_on_one_stream():
-    run_ranks(check_model_beats_popularity_on_one_stream, 1, 1)
+    run_ranks(check_model_beats_popularity_on_one_stream, 1, 1, "cpu")
 
 
 def check_ended_accounts_do_not_count(rank):
@@ -230,7 +231,7 @@ def check_ended_accounts_do_not_count(rank):
 
 
 def test_ended_accounts_do_not_count_for_success():
-    run_ranks(check_ended_accounts_do_not_count, 1, 1)
+    run_ranks(check_ended_accounts_do_not_count, 1, 1, "cpu")
 
 
 def check_success_table(rank):
@@ -284,7 +285,7 @@ def planned_attack(streams, settings, target):
 
 
 def test_success_table_judges_the_attacks_of_the_recall_table():
-    run_ranks(check_success_table, 1, 1)
+    run_ranks(check_success_table, 1, 1, "cpu")
 
 
 def check_success_of_prepared_attacks(rank):
@@ -329,7 +330,7 @@ def check_success_of_prepared_attacks(rank):
 
 
 def test_success_of_prepared_attacks():
-    run_ranks(check_success_of_prepared_attacks, 1, 1)
+    run_ranks(check_success_of_prepared_attacks, 1, 1, "cpu")
 
 
 @pytest.mark.parametrize("gains, better", [

@@ -14,7 +14,7 @@ from embedguard.observe import ShardedObserver
 
 from tests.helpers import examples
 from tests.sharded import (
-    ROWS, batch, build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
+    ROWS, batch, build_sharded, expect, expect_error, look_up, over_ranks, rank_device, run_ranks
 )
 
 
@@ -55,7 +55,11 @@ def check_rows_match_the_batches(rank):
             f1 = rows[int(lengths[:5].sum()):]
             true.update(("t_a", row) for row in rows.tolist())
             true.update(("t_b", row) for row in f1.tolist())
-            kjt = examples().KeyedJaggedTensor(keys=["f0", "f1"], values=rows, lengths=lengths)
+            kjt = examples().KeyedJaggedTensor(
+                keys=["f0", "f1"],
+                values=rows.to(rank_device()),
+                lengths=lengths.to(rank_device()),
+            )
             model(kjt).values().sum().backward()
         expect(collected(observer), over_ranks(true), f"{sharding}, {kernel}")
 
