@@ -158,16 +158,17 @@ def combine(local: dict[str, torch.Tensor], error: str | None, top_k: int,
             group: ProcessGroup, device: torch.device) -> dict[str, TableTotals]
 ```
 
-- [ ] `local` maps every watched table to the rows this rank recorded since the last exchange, in the same table order on all ranks. The exchange has three stages:
+- [x] `local` maps every watched table to the rows this rank recorded since the last exchange, in the same table order on all ranks. The exchange has three stages:
   1. Gather one error flag per rank. If any is set, every rank raises `RuntimeError` naming the failed ranks. A failed rank includes its own message.
-  2. Gather each rank's `top_k` rows and counts in fixed-size tensors, padded with row -1.
+  2. Gather each rank's `top_k` rows and counts in fixed-size tensors, padded with row -1. Rows that tie at the cut take turns from one exchange to the next, or high row numbers would never be sent.
   3. Sum, over ranks, the exact local counts for the union of those rows, plus the total number of lookups.
-- [ ] `missed_at_most` is the sum over ranks of the smallest count each rank sent, using 0 for a rank that sent all its rows.
-- [ ] Use the collection's `_env.process_group`, which covers all replicas under 2D parallelism, and a tensor device that suits its backend.
-- [ ] `EmbedGuard` gains `top_k: int = 1000`. On a sharded model, `step()` stores records, and on every `check_interval`-th step it combines them, pushes `accessed_ids` (sorted), `row_counts` (in the same order) and `n_lookups`, then runs the detectors. All ranks then hold the same input and return the same alerts. An alert's step is the step of the exchange. `n_accessed` is not reported, because distinct rows cannot be summed over ranks.
-- [ ] With `log_path` set on a sharded model, only global rank 0 opens and writes the file. All ranks hold the same totals and alerts, so nothing is lost. Test that two ranks given the same path write each line once.
-- [ ] Every rank must call `guard.step()` the same number of times. Say so in its docstring.
-- [ ] Write the failing tests, with two processes:
+- [x] `missed_at_most` is the sum over ranks of the smallest count each rank sent, using 0 for a rank that sent all its rows.
+- [x] Use the collection's `_env.process_group`, which covers all replicas under 2D parallelism, and a tensor device that suits its backend.
+- [x] `EmbedGuard` gains `top_k: int = 1000`. On a sharded model, `step()` stores records, and on every `check_interval`-th step it combines them, pushes `accessed_ids` (sorted), `row_counts` (in the same order), `n_lookups` and `missed_at_most`, then runs the detectors. All ranks then hold the same input and return the same alerts. An alert's step is the step of the exchange. `n_accessed` is not reported, because distinct rows cannot be summed over ranks.
+- [x] Warn once per table, on global rank 0, when `missed_at_most` is above 0.
+- [x] With `log_path` set on a sharded model, only global rank 0 opens and writes the file. All ranks hold the same totals and alerts, so nothing is lost. Test that two ranks given the same path write each line once.
+- [x] Every rank must call `guard.step()` the same number of times. Say so in its docstring.
+- [x] Write the failing tests, with two processes:
 
 ```python
 def test_row_split_across_ranks_is_summed():
@@ -183,8 +184,8 @@ def test_all_ranks_return_the_same_alerts():
     # table-wise plan, so only one rank sees lookups; a detector that flags the top row
 ```
 
-- [ ] Verify: `pytest tests/` passes, and no sharded test comes near its 90-second limit.
-- [ ] Commits: `Combine row counts across ranks`, `Give every rank the same alerts`
+- [x] Verify: `pytest tests/` passes, and no sharded test comes near its 90-second limit.
+- [x] Commits: `Combine row counts across ranks`, `Give every rank the same alerts`
 
 ### Task 5: Sharded example and docs
 

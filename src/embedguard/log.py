@@ -20,7 +20,7 @@ class JSONLLogger:
             # Filter out non-serializable fields
             clean = {}
             for k, v in stats.items():
-                if k == "accessed_ids":
+                if k in ("accessed_ids", "row_counts"):
                     continue  # skip large lists in stats log
                 clean[k] = v
             line = json.dumps({
