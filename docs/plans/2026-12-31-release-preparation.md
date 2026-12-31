@@ -85,7 +85,7 @@ def test_unknown_device_is_refused(): ...
 
 The old `kaggle/gpu-test` checks plain PyTorch and the stand-ins of `dlattack_research`, not this package. It stays, because it belongs to a notebook of the owner's.
 
-- [ ] Cells, in this order. Each runs its command with `subprocess.run(..., check=True)`, so that the notebook stops at the first failure:
+- [x] Cells, in this order. Each runs its command with `subprocess.run(..., check=True)`, so that the notebook stops at the first failure:
   1. Stop with a clear message unless `nvidia-smi -L` lists two GPUs.
   2. Clone the repository. Print the commit.
   3. Create a new virtual environment and install `.[dev]` there, so that what the machine already has cannot mix with it. Print the versions of Python, torch, torchrec and fbgemm-gpu.
@@ -94,10 +94,10 @@ The old `kaggle/gpu-test` checks plain PyTorch and the stand-ins of `dlattack_re
   6. Run `torchrun --nproc_per_node 2 examples/sharded.py`. It picks NCCL by itself if there are two GPUs.
   7. Run the files of task 2 with `EMBEDGUARD_TEST_DEVICE=cuda` and `pytest -rs`.
   8. Print a summary to copy into an issue: the commit, the versions, the GPU names, and the last line of each step, skipped tests included.
-- [ ] `examples/sharded.py` says at the end which backend and device it used, so that cell 6 cannot pass on the CPU unnoticed. The notebook checks for `nccl` in the output. The existing test accepts the new line and checks for `gloo`.
-- [ ] `kaggle/two-gpu-check/README.md`: how to run it in five lines. It needs the accelerator with two GPUs, and internet access. Kaggle's Python version and driver were not checked. If Python is not 3.10 to 3.14, the install fails, and that is not a fault of the package.
-- [ ] Test, without a GPU: the notebook is valid JSON without stored outputs, every code cell compiles, every test file it names exists, and the check for CUDA is in a cell without any other command.
-- [ ] README: keep "tested on CPU only". Only the owner's result changes that sentence. Link to the notebook for whoever wants to check.
-- [ ] Set step 6a in the roadmap to "Waits for the owner to run the notebook".
-- [ ] Verify: `pytest tests/ -rs` passes. The Reviewer runs cells 2, 3 and 5 as a script on the CPU, with the stand-in driver library. Cells 1 and 4 must fail there, each with its message: check that too, on its own. The notebook has no switch to leave them out.
-- [ ] Commits: `Say which backend the sharded example uses`, `Add a notebook that checks two GPUs`
+- [x] `examples/sharded.py` says at the end which backend and device it used, so that cell 6 cannot pass on the CPU unnoticed. The notebook checks for `nccl` in the output. The existing test accepts the new line and checks for `gloo`.
+- [x] `kaggle/two-gpu-check/README.md`: how to run it in five lines. It needs the accelerator with two GPUs, and internet access. Kaggle's Python version and driver were not checked. If Python is not 3.10 to 3.14, the install fails, and that is not a fault of the package.
+- [x] Test, without a GPU: the notebook is valid JSON without stored outputs, every code cell compiles, every test file it names exists, and the check for CUDA is in a cell without any other command.
+- [x] README: keep "tested on CPU only". Only the owner's result changes that sentence. Link to the notebook for whoever wants to check.
+- [x] Set step 6a in the roadmap to "Waits for the owner to run the notebook".
+- [x] Verify: `pytest tests/ -rs` passes. The Reviewer runs cells 2, 3 and 5 as a script on the CPU, with the stand-in driver library. Cells 1 and 4 must fail there, each with its message: check that too, on its own. The notebook has no switch to leave them out.
+- [x] Commits: `Say which backend the sharded example uses`, `Add a notebook that checks two GPUs`

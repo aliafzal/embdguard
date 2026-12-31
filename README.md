@@ -100,7 +100,7 @@ What is refused with an error, besides the cases above:
 - Detectors that need weights or gradients: all the experimental ones except `TemporalAccessDetector`.
 - All experimental defenses.
 
-Sharded support is tested on CPU only, with two and four processes. It has not been tested on GPUs.
+Sharded support is tested on CPU only, with two and four processes. It has not been tested on GPUs. To check it on two GPUs yourself, run the notebook in [`kaggle/two-gpu-check`](kaggle/two-gpu-check/README.md).
 
 ## Detectors
 
