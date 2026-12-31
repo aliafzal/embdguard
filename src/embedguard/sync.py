@@ -16,6 +16,22 @@ class TableTotals:
     missed_at_most: int  # no row outside `rows` has a higher count than this
 
 
+def select_top(
+    rows: torch.Tensor, top_k: int, turn: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Choose the `top_k` most looked-up rows, which are the ones a rank passes on.
+
+    Returns the distinct rows in order, their counts, and the positions of the chosen ones.
+    `turn` decides between rows that tie. The benchmark calls this too, so that detectors are
+    scored on the same selection.
+    """
+    distinct, counts = rows.long().unique(return_counts=True)
+    # Often more than top_k rows tie. A stable sort keeps equal counts in this order.
+    order = _mix(distinct, turn).argsort()
+    order = order[counts[order].argsort(descending=True, stable=True)]
+    return distinct, counts, order[:top_k]
+
+
 @dataclass(frozen=True)
 class _LocalCounts:
     rows: torch.Tensor  # distinct, sorted
@@ -24,11 +40,7 @@ class _LocalCounts:
 
     @classmethod
     def of(cls, rows: torch.Tensor, top_k: int, turn: int) -> "_LocalCounts":
-        distinct, counts = rows.long().unique(return_counts=True)
-        # Often more than top_k rows tie. A stable sort keeps equal counts in this order.
-        order = _mix(distinct, turn).argsort()
-        order = order[counts[order].argsort(descending=True, stable=True)]
-        return cls(distinct, counts, order[:top_k])
+        return cls(*select_top(rows, top_k, turn))
 
     @property
     def missed_at_most(self) -> int:
