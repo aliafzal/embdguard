@@ -80,8 +80,23 @@ def test_rows_scoring_zero_are_never_flagged():
     assert flag(few, threshold, 10) == {2, 7}
 
 
-def test_threshold_is_the_lowest_score_if_all_entries_fit():
-    assert choose_threshold(one_window([4, 2, 3], 1_000_000), 10) == 2
+def test_threshold_is_zero_if_entries_do_not_fill_the_allowance():
+    nothing = Scores(*np.empty((3, 0)), n_lookups=1_000_000)
+    assert choose_threshold(nothing, 10) == 0
+    assert choose_threshold(one_window([0.7], 1_000_000), 10) == 0
+    assert choose_threshold(one_window([4, 2, 3], 1_000_000), 10) == 0
+    # One entry for each flag: the lowest is the last that fits
+    assert choose_threshold(one_window([4, 2, 3], 300_000), 10) == 2
+    # Too short to measure, with entries or without
+    assert choose_threshold(Scores(*np.empty((3, 0)), n_lookups=1_000), 10) is None
+
+
+def test_threshold_does_not_depend_on_whether_zeros_are_kept():
+    values = np.array([0, 3, 0, 5, 0, 0.7, 0, 0])
+    for limit in range(1, 9):
+        kept = choose_threshold(one_window(values, limit * 100_000), 10)
+        left_out = choose_threshold(one_window(values[values > 0], limit * 100_000), 10)
+        assert kept == left_out == [5, 3, 0.7, 0, 0, 0, 0, 0][limit - 1]
 
 
 def test_target_rank_counts_each_row_once():
@@ -102,8 +117,6 @@ def test_scores_must_be_complete():
         one_window([1.0, np.nan], 10)
     with pytest.raises(ValueError, match="negative"):
         one_window([1.0, -0.5], 10)
-    with pytest.raises(ValueError, match="no scores"):
-        choose_threshold(Scores(*np.empty((3, 0)), n_lookups=1_000_000), 10)
 
 
 def test_interval_is_paired():
