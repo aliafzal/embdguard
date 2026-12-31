@@ -120,7 +120,7 @@ jobs:
             echo "libnvidia-ml.so.1 is installed"
           else
             .github/scripts/build_nvml_stub.sh "$RUNNER_TEMP/nvml"
-            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/nvml" >> "$GITHUB_ENV"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/nvml:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           fi
       - name: Import TorchRec
         run: |
