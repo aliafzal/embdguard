@@ -16,7 +16,7 @@ import torch.nn as nn
 
 from embedguard import Alert, BaseDetector, EmbedGuard
 from embedguard.observe import ShardedObserver, process_group_of
-from embedguard.sync import _mix, combine, exchange_device
+from embedguard.sync import combine, exchange_device, mix
 
 from tests.helpers import examples
 from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
@@ -333,7 +333,7 @@ def test_mix_follows_splitmix64():
 
     rows = [0, 1, 2, 999, 2**40, *range(5000, 5100)]
     for turn in (0, 1, 1_000_000):
-        mixed = [number % 2**64 for number in _mix(torch.tensor(rows), turn).tolist()]
+        mixed = [number % 2**64 for number in mix(torch.tensor(rows), turn).tolist()]
         assert mixed == [expected(row, turn) for row in rows]
 
 

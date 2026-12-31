@@ -19,6 +19,7 @@ class Scores:
     """One detector on one stream, with one entry per scored (window, row).
 
     Scores are never negative. 0 means not suspicious, and such a row is never flagged.
+    Entries that score 0 may be left out: a missing entry counts as 0.
     """
 
     window: np.ndarray
@@ -47,14 +48,14 @@ def allowance(scores: Scores, budget: float) -> int:
 def choose_threshold(tuning: Scores, budget: float) -> float | None:
     """The score of the last entry that fits the allowance in a period without an attack.
 
-    If all entries fit, it is the lowest score. None means that the period is too short for
-    this budget, so it is not measurable.
+    Missing entries count as 0, so with fewer entries than the allowance, or none, it is 0.
+    None means that the period is too short for this budget, so it is not measurable.
     """
     limit = allowance(tuning, budget)
     if limit == 0:
         return None
-    if len(tuning.score) == 0:
-        raise ValueError("the tuning period has no scores to choose a threshold from")
+    if len(tuning.score) < limit:
+        return 0.0
     last = tuning.order()[:limit][-1]
     return float(tuning.score[last])
 
