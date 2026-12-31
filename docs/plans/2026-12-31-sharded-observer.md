@@ -30,6 +30,7 @@
 3. Two forward passes come before the first backward: each lookup lands in the step that trains on it. (Tasks 1 and 2)
 4. The model is resharded while the guard is attached: the next `step()` raises. (Task 2)
 5. One rank fails: every rank raises, and none hangs. (Task 4)
+6. The model renumbers IDs before the lookup, or holds a table the guard does not watch: refused, naming the table or module. The rules cover TorchRec classes this plan does not list. (Task 3)
 
 ---
 
@@ -104,7 +105,8 @@ def test_rows_match_the_batches(world_size, ranks_per_host):
 ```
 
 - [ ] Repeat task 1's evaluation, overlap and dropped-forward tests on a fused row-wise model.
-- [ ] Refuse these in `__init__` with `UnobservableTableError`, naming the tables: `use_virtual_table` or a `*_VIRTUAL_TABLE` kernel; a table that is not data-parallel and has no `local_metadata`; a lookup without `grouped_configs`. Test each by editing the config of a sharded model.
+- [ ] Refuse virtual tables in `__init__` with `UnobservableTableError`, naming them. Read `use_virtual_table` from the collection's own table configs and the `*_virtual_table` kernels from its `module_sharding_plan`, not from `grouped_configs`. Every rank has those, so every rank refuses. `grouped_configs` is empty on a rank that holds no tables, and that rank would go on to wait for the others.
+- [ ] Also refuse a table that is not data-parallel and has no `local_metadata`, and a lookup without `grouped_configs`. Test each refusal by editing the config of a sharded model.
 - [ ] `collect()` raises `RuntimeError` when the entries of `_lookups` are not the ones that were hooked. The message says the model was resharded and a new guard is needed. Test it by calling `_softcopy_lookups()` and `_create_lookups()`, as TorchRec's `update_shards` does. The full call hangs on gloo.
 - [ ] Verify: the `torchrec` CI job passes with 0 skipped.
 - [ ] Commits: `Observe sharded lookups with global row numbers`, `Refuse sharded tables that cannot be observed`, `Detect resharding`
@@ -114,18 +116,28 @@ def test_rows_match_the_batches(world_size, ranks_per_host):
 **Files:** Modify `guard.py`, `detectors/__init__.py`, `detectors/embedding_drift.py`, `experimental/detectors/*.py`; Test `tests/test_unobservable.py`, `tests/test_sharded_guard.py`
 
 - [ ] `EmbedGuard` picks `ShardedObserver` for a `ShardedEmbeddingBagCollection` and `PlainObserver` for an `EmbeddingBagCollection`. Anything else that has `embedding_bags` is refused, as today. The checks for unknown and duplicate table names stay.
-- [ ] Refuse, naming the module path, when `table_names` is not given and the model also holds something the guard does not watch: `EmbeddingCollection`, `ShardedEmbeddingCollection` or `ShardedEmbeddingBag`. With `table_names` given, ignore them.
-- [ ] Refuse any table inside `ShardedITEPEmbeddingBagCollection`, always. Its IDs are renumbered before the lookup.
+- [ ] **Renumbered IDs.** Some TorchRec modules replace IDs before calling the collection they wrap, so the guard would name the wrong rows. Managed collision and ITEP both do this, plain and sharded. For each selected table, look at the modules that contain its collection. Refuse the table if any of them is a TorchRec class (module name starts with `torchrec.`) other than `DistributedModelParallel`, `FeatureProcessedEmbeddingBagCollection`, its sharded form, or a class in `torchrec.models`. An unknown wrapper is therefore refused. The error names the tables and the wrapper.
+- [ ] **Tables nobody watches.** When `table_names` is not given, refuse the model if it holds any of these outside a watched collection: `EmbeddingBagCollectionInterface`, `EmbeddingCollectionInterface`, `ShardedModule` or `nn.EmbeddingBag`. The two interfaces also cover the fused collections, and `ShardedModule` covers every sharded embedding module. A `ShardedModule` that contains a watched collection is left to the previous rule. The error names the module path. With `table_names` given, ignore them.
+- [ ] Plain `nn.Embedding` layers are not checked, because models use them for other things, such as positions. Say so in the `EmbedGuard` docstring.
 - [ ] `BaseDetector` gets `needs: frozenset[str] = frozenset({"rows"})`. The drift detector adds `"weights"`. The experimental detectors add `"gradients"` or `"weights"`, matching what they read. On a model with a sharded collection, `add_detector` raises `ValueError` for anything beyond `"rows"`, and `add_defense` always raises: the defenses' gradient hooks never fire there.
 
 ```python
-def test_mixed_model_is_refused_unless_tables_are_named(): ...
+def test_accepted_models_stay_accepted():
+    # plain, inside a user's own module, feature-processed, torchrec.models.dlrm.DLRM, sharded
+
+def test_managed_collision_is_refused(): ...      # unsharded, on CPU; the error names the table
+def test_itep_is_refused(): ...                   # unsharded, on CPU
+def test_unknown_torchrec_wrapper_is_refused(): ...  # a test class with __module__ = "torchrec.new"
+
+@pytest.mark.parametrize("other", ["EmbeddingCollection", "FusedEmbeddingCollection", "nn.EmbeddingBag"])
+def test_unwatched_tables_are_refused_unless_tables_are_named(other):
+    # FusedEmbeddingCollection must be built on the "meta" device; it does not support CPU
 def test_drift_is_refused_on_a_sharded_model(): ...
 def test_defense_is_refused_on_a_sharded_model(): ...
 ```
 
 - [ ] Verify: `pytest tests/` passes.
-- [ ] Commits: `Watch sharded models`, `Refuse detectors and defenses that do not work on sharded models`
+- [ ] Commits: `Watch sharded models`, `Refuse models with renumbered or unwatched tables`, `Refuse detectors and defenses that do not work on sharded models`
 
 ### Task 4: Combine ranks
 
@@ -152,6 +164,7 @@ def combine(local: dict[str, torch.Tensor], error: str | None, top_k: int,
 - [ ] `missed_at_most` is the sum over ranks of the smallest count each rank sent, using 0 for a rank that sent all its rows.
 - [ ] Use the collection's `_env.process_group`, which covers all replicas under 2D parallelism, and a tensor device that suits its backend.
 - [ ] `EmbedGuard` gains `top_k: int = 1000`. On a sharded model, `step()` stores records, and on every `check_interval`-th step it combines them, pushes `accessed_ids` (sorted), `row_counts` (in the same order) and `n_lookups`, then runs the detectors. All ranks then hold the same input and return the same alerts. An alert's step is the step of the exchange. `n_accessed` is not reported, because distinct rows cannot be summed over ranks.
+- [ ] With `log_path` set on a sharded model, only global rank 0 opens and writes the file. All ranks hold the same totals and alerts, so nothing is lost. Test that two ranks given the same path write each line once.
 - [ ] Every rank must call `guard.step()` the same number of times. Say so in its docstring.
 - [ ] Write the failing tests, with two processes:
 
@@ -178,7 +191,7 @@ def test_all_ranks_return_the_same_alerts():
 
 - [ ] `examples/sharded.py` runs under `torchrun --nproc_per_node 2`, on CPU with gloo when there is no GPU. It shards the example two-tower model row-wise, trains 30 steps on random data with `AccessFrequencyDetector`, and rank 0 prints the number of alerts.
 - [ ] Test: run it with `subprocess` through `torchrun`, and assert exit code 0 and that the output contains `alerts`.
-- [ ] README: replace "Sharded TorchRec models are not supported yet" with what works, and list what is refused: virtual tables, pruned tables, unpooled collections, and weight or gradient detectors. Say that sharded support is tested on CPU only.
+- [ ] README: replace "Sharded TorchRec models are not supported yet" with what works, and list what is refused: virtual tables, tables whose IDs are renumbered (managed collision and ITEP), other embedding modules unless `table_names` is given, and weight or gradient detectors. Say that plain `nn.Embedding` layers are not watched and not reported. Say that sharded support is tested on CPU only.
 - [ ] Measure how long the sharded tests take in CI and state it in the pull request. If they add more than 5 minutes, run them in their own job.
 - [ ] Verify: all CI jobs are green, and the `torchrec` job reports 0 skipped.
 - [ ] Commits: `Add a sharded training example`, `Describe sharded support in the README`
