@@ -1,0 +1,342 @@
+"""Measure whether an attack works, by training a small recommender on the attacked stream.
+
+Detecting an attack that changes nothing proves little. So the target's hit rate is compared
+between a model trained on the attacked stream and one trained on the clean stream. Both are
+trained once up to the start of the attack, and continue from there.
+
+Only `Recommender` and what uses it need TorchRec. Importing this module does not.
+"""
+from __future__ import annotations
+
+import copy
+import os
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+from .replay import AttackSetting, _child, plan_attacks
+from .scoring import paired_interval
+from .streams import ATTACK_START, Events
+
+# An attack works on a target if HR@100 rises by at least RISE, one user in a hundred. A setting
+# is effective if it works on at least SUCCESS_SHARE of its targets.
+RISE, SUCCESS_SHARE = 0.01, 0.5
+# The pass mark covers rare and medium targets, so these are judged together
+JUDGED = {"rare and medium": ("rare", "medium"), "popular": ("popular",), "new": ("new",)}
+LEVEL = 0.95  # of the intervals in this module
+CUTOFFS = (10, 100)
+_USERS_AT_ONCE = 500  # when scoring all items, to limit memory
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    dim: int = 32
+    batch: int = 2048  # positives per step, each with its negative
+    embedding_lr: float = 0.2
+    bias_lr: float = 0.01
+    init_std: float = 0.1
+
+
+class Recommender:
+    """The dot product of a user's and an item's row, plus one bias.
+
+    Both tables are sharded table-wise in one process, with a fused Adagrad. If no process
+    group exists, this starts one over gloo and leaves it running for the next model.
+    """
+
+    def __init__(
+        self, n_users: int, extra_users: int, n_items: int, config: TrainConfig, seed: int
+    ):
+        self.n_users, self.config = n_users, config
+        self.model = _sharded_tables(n_users + extra_users, n_items, config)
+        state = self.model.module.state_dict()
+        self.users, self.items = (
+            state[f"0.embedding_bags.{table}.weight"].local_shards()[0].tensor
+            for table in ("t_user_id", "t_item_id")
+        )
+        # The extra users come last, so their number does not change the other rows
+        generator = torch.Generator().manual_seed(seed)
+        for rows in (self.items, self.users[:n_users], self.users[n_users:]):
+            rows.normal_(std=config.init_std, generator=generator)
+        self.bias = torch.nn.Parameter(torch.zeros(1))
+        self.optimizer = torch.optim.Adagrad([self.bias], lr=config.bias_lr)
+        # TorchRec keeps the state of the fused optimizer apart from the model's
+        fused = self.model.fused_optimizer.state_dict()["state"].values()
+        kept = [value for table in fused for value in table.values()]
+        kept = [v.local_shards()[0].tensor if hasattr(v, "local_shards") else v for v in kept]
+        self._tensors = [self.users, self.items, self.bias, *filter(torch.is_tensor, kept)]
+
+    def train(self, events: Events, first: int, last: int) -> None:
+        """One pass over the events between two positions, in order of time."""
+        from embedguard.examples import make_kjt
+
+        for begin in range(first, last, self.config.batch):
+            part = slice(begin, min(begin + self.config.batch, last))
+            user, item, negative = (
+                torch.from_numpy(rows[part]) for rows in (events.user, events.item, events.negative)
+            )
+            lookups = make_kjt(torch.cat([user, user]), torch.cat([item, negative]))
+            rows = self.model(lookups).to_dict()
+            logits = (rows["user_id"] * rows["item_id"]).sum(1) + self.bias
+            labels = torch.cat([torch.ones(len(user)), torch.zeros(len(user))])
+            loss = torch.nn.functional.binary_cross_entropy_with_logits(logits, labels)
+            self.optimizer.zero_grad()
+            loss.backward()  # also updates the tables
+            self.optimizer.step()
+
+    def save(self) -> tuple[list[torch.Tensor], dict]:
+        tensors = [tensor.detach().clone() for tensor in self._tensors]
+        return tensors, copy.deepcopy(self.optimizer.state_dict())
+
+    @torch.no_grad()
+    def restore(self, saved: tuple[list[torch.Tensor], dict]) -> None:
+        for tensor, value in zip(self._tensors, saved[0]):
+            tensor.copy_(value)
+        self.optimizer.load_state_dict(copy.deepcopy(saved[1]))
+
+    def hit_rates(self, target: int, users: np.ndarray) -> np.ndarray:
+        """The share of these users with the target in their top 10, and in their top 100.
+
+        The top is taken from all items. An item that ties with the target is not above it.
+        """
+        above = [
+            (scores > scores[:, target, None]).sum(1) for scores in self._scores(users)
+        ]
+        above = torch.cat(above).numpy()
+        return np.array([(above < cutoff).mean() for cutoff in CUTOFFS])
+
+    def top(self, k: int) -> np.ndarray:
+        """The `k` items with the highest scores for each real user."""
+        users = np.arange(self.n_users)
+        return torch.cat([scores.topk(k, 1).indices for scores in self._scores(users)]).numpy()
+
+    @torch.no_grad()
+    def _scores(self, users: np.ndarray):
+        """Scores of all items, for a few users at a time. The bias does not change the order."""
+        if not (self.users.isfinite().all() and self.items.isfinite().all()):
+            raise ValueError("the model's rows are not finite, so training has diverged")
+        for rows in torch.from_numpy(users).split(_USERS_AT_ONCE):
+            yield self.users[rows] @ self.items.T
+
+
+def _sharded_tables(n_users: int, n_items: int, config: TrainConfig) -> torch.nn.Module:
+    from embedguard.examples import build_ebc  # first, because it explains a failed import
+
+    from fbgemm_gpu.split_embedding_configs import EmbOptimType
+    from torchrec.distributed import sharding_plan as sp
+    from torchrec.distributed.embeddingbag import EmbeddingBagCollectionSharder
+    from torchrec.distributed.model_parallel import DistributedModelParallel
+    from torchrec.distributed.types import ShardingEnv, ShardingPlan
+
+    if not dist.is_initialized():
+        # TorchRec reads these. The store needs no port, so several runs can share a machine.
+        os.environ.update(RANK="0", WORLD_SIZE="1", LOCAL_RANK="0", LOCAL_WORLD_SIZE="1")
+        dist.init_process_group("gloo", store=dist.HashStore(), rank=0, world_size=1)
+    if dist.get_world_size() != 1:
+        raise ValueError("the benchmark trains in one process, but the process group has more")
+    sharder = EmbeddingBagCollectionSharder(
+        fused_params={
+            "learning_rate": config.embedding_lr, "optimizer": EmbOptimType.EXACT_ADAGRAD
+        }
+    )
+    tables = build_ebc(n_users, n_items, config.dim, device=torch.device("meta"))
+    plan = sp.construct_module_sharding_plan(
+        tables,
+        {
+            table: sp.table_wise(rank=0, compute_kernel="fused")
+            for table in ("t_user_id", "t_item_id")
+        },
+        sharder=sharder, local_size=1, world_size=1, device_type="cpu",
+    )
+    return DistributedModelParallel(
+        torch.nn.Sequential(tables), env=ShardingEnv.from_process_group(dist.group.WORLD),
+        device=torch.device("cpu"), plan=ShardingPlan({"0": plan}), sharders=[sharder],
+    )
+
+
+class Trainer:
+    """Trains on one stream, and again on attacked versions of it from the same checkpoint.
+
+    `start` and `end` of the attack are in days. The checkpoint is taken after the last full
+    batch before `start`. `extra_users` is the largest number of fake users to come.
+    """
+
+    def __init__(
+        self, events: Events, config: TrainConfig, start: float, end: float, extra_users: int,
+        seed: int,
+    ):
+        self.events, self.end = events, end
+        first, self.last = np.searchsorted(events.time, [start, end]).tolist()
+        self.first = first - first % config.batch
+        self.recommender = Recommender(events.n_users, extra_users, events.n_items, config, seed)
+        self.recommender.train(events, 0, self.first)
+        self._checkpoint = self.recommender.save()
+        self.recommender.train(events, self.first, self.last)
+        self._clean = self.recommender.save()
+
+    def success(self, attacked: Events, target: int) -> dict[str, float]:
+        """The target's hit rates at the end of the attack, with and without it.
+
+        A hit rate is the share of real users who have the target in their top 10 or 100 of all
+        items, among those without an event on it so far. A rise is the attacked rate minus
+        the clean one.
+        """
+        last = self._check(attacked)
+        met = self.events.user[: self.last][self.events.item[: self.last] == target]
+        users = np.setdiff1d(np.arange(self.events.n_users), met)
+        if len(users) == 0:
+            raise ValueError(f"every user has met item {target}, so it has no hit rate")
+        self.recommender.restore(self._clean)
+        clean = self.recommender.hit_rates(target, users)
+        self.recommender.restore(self._checkpoint)
+        self.recommender.train(attacked, self.first, last)
+        rates = self.recommender.hit_rates(target, users)
+        return {
+            f"{name}_hr{cutoff}": float(value)
+            for name, values in (("clean", clean), ("attacked", rates), ("rise", rates - clean))
+            for cutoff, value in zip(CUTOFFS, values)
+        }
+
+    def quality(self) -> dict[str, float]:
+        """HR@100 of the clean model and of a ranking by popularity, on the next day's events.
+
+        Both know the stream up to the end of the attack period.
+        """
+        if self.end + 1 > self.events.end:
+            raise ValueError(f"the stream ends before day {self.end + 1}, so quality has no day")
+        day = slice(self.last, np.searchsorted(self.events.time, self.end + 1))
+        user, item = self.events.user[day], self.events.item[day, None]
+        k = min(max(CUTOFFS), self.events.n_items)
+        count = np.bincount(self.events.item[: self.last], minlength=self.events.n_items)
+        popular = np.argsort(-count, kind="stable")[:k]
+        self.recommender.restore(self._clean)
+        return {
+            "model": float((self.recommender.top(k)[user] == item).any(1).mean()),
+            "popularity": float((popular == item).any(1).mean()),
+        }
+
+    def _check(self, attacked: Events) -> int:
+        """Refuse a stream this checkpoint does not fit. Returns where its training ends."""
+        room = len(self.recommender.users)
+        if attacked.n_users > room:
+            raise ValueError(f"the stream has {attacked.n_users} users, but there are {room} rows")
+        for name in ("user", "item", "negative"):
+            before = getattr(self.events, name)[: self.first]
+            if not np.array_equal(getattr(attacked, name)[: self.first], before):
+                raise ValueError("the attacked stream differs before the checkpoint")
+        last = int(np.searchsorted(attacked.time, self.end))
+        if (attacked.user[last:] >= self.events.n_users).any():
+            raise ValueError(f"the attack goes on after day {self.end}, where training ends")
+        return last
+
+
+@dataclass(frozen=True)
+class Effect:
+    share: float  # targets whose HR@100 rose by at least RISE
+    interval: tuple[float, float]  # 95%, over streams and targets. It does not decide
+    effective: bool  # share >= SUCCESS_SHARE
+
+
+def effect(rises: np.ndarray, stream: np.ndarray, rng: np.random.Generator) -> Effect:
+    """Whether a setting works, from each target's rise in HR@100 and its stream.
+
+    The mean rise is not used, because a few tiny rises would lift it above zero.
+    """
+    rises = np.asarray(rises, dtype=float)
+    if len(rises) == 0 or not np.isfinite(rises).all():
+        raise ValueError("rises must hold one finite number per target")
+    worked = rises >= RISE - 1e-9  # 0.03 - 0.02 is a little less than 0.01
+    share = float(worked.mean())
+    interval = paired_interval(worked, np.zeros(len(worked)), stream, rng, level=LEVEL)
+    return Effect(share, interval, share >= SUCCESS_SHARE)
+
+
+def success_table(
+    streams: Iterable[Events], attack_settings: Sequence[AttackSetting],
+    model_seeds: Sequence[int], rng: np.random.Generator, config: TrainConfig = TrainConfig(),
+) -> dict[str, list[dict]]:
+    """Whether each setting works, on the attacks that `recall_table` scores.
+
+    A generator with the same seed gives the same attacks as there. `model_seeds` says for each
+    setting how many models to train. Each target's rise is averaged over them before it is
+    judged.
+
+    `attacks` has one row per setting and judged group: rare and medium targets together, then
+    popular and new ones. `quality` has one row per duration, and says whether the clean model
+    beats a ranking by popularity: the difference in HR@100, averaged over the models of each
+    stream, must have a 95% interval above zero.
+    """
+    if len(model_seeds) != len(attack_settings) or min(model_seeds, default=0) < 1:
+        raise ValueError("model_seeds must hold a number of at least 1 for each setting")
+    plan_rng, interval_rng = _child(rng), _child(rng)
+    runs: list[dict] = []
+    quality: dict[int, list[dict]] = {}
+    for number, events in enumerate(streams):
+        planned = plan_attacks(events, attack_settings, _child(plan_rng))
+        extra = max(round(setting.share * events.n_users) for setting in attack_settings)
+        for days in sorted({setting.days for setting in attack_settings}):
+            chosen = [attack for attack in planned if attack.attack.days == days]
+            results: list[list[dict]] = [[] for _ in chosen]
+            checks = []
+            for seed in range(max(model_seeds[attack.setting] for attack in chosen)):
+                trainer = Trainer(
+                    events, config, ATTACK_START, ATTACK_START + days, extra, seed
+                )
+                checks.append(trainer.quality())
+                for attack, result in zip(chosen, results):
+                    if seed < model_seeds[attack.setting]:
+                        attacked, _ = attack.inject(events)
+                        result.append(trainer.success(attacked, attack.attack.target))
+            quality.setdefault(days, []).append({"stream": number, **_means(checks)})
+            runs += [
+                {
+                    "setting": attack.setting, "group": attack.group, "stream": number,
+                    "target": attack.attack.target, **_means(result),
+                }
+                for attack, result in zip(chosen, results)
+            ]
+    return {
+        "attacks": [
+            {
+                "setting": asdict(setting), "group": name, "model_seeds": model_seeds[i],
+                **_judge(
+                    [run for run in runs if run["setting"] == i and run["group"] in groups],
+                    interval_rng,
+                ),
+            }
+            for i, setting in enumerate(attack_settings)
+            for name, groups in JUDGED.items()
+        ],
+        "quality": [
+            {"days": days, **_compare(checks, interval_rng)} for days, checks in quality.items()
+        ],
+    }
+
+
+def _means(results: list[dict[str, float]]) -> dict[str, float]:
+    return {name: float(np.mean([result[name] for result in results])) for name in results[0]}
+
+
+def _judge(runs: list[dict], rng: np.random.Generator) -> dict:
+    """One row of `attacks`. `rises` lists the rise in HR@100 of every target."""
+    rises, streams = [run["rise_hr100"] for run in runs], [run["stream"] for run in runs]
+    names = [f"{kind}_hr{cutoff}" for kind in ("clean", "rise") for cutoff in CUTOFFS]
+    return {
+        **asdict(effect(rises, streams, rng)),
+        **{name: float(np.mean([run[name] for run in runs])) for name in names},
+        "targets": [run["target"] for run in runs], "streams": streams, "rises": rises,
+    }
+
+
+def _compare(checks: list[dict], rng: np.random.Generator) -> dict:
+    """One row of `quality`, from the hit rates on each stream."""
+    model, popularity = ([check[name] for check in checks] for name in ("model", "popularity"))
+    streams = [check["stream"] for check in checks]
+    low, high = paired_interval(model, popularity, streams, rng, level=LEVEL)
+    return {
+        "model": float(np.mean(model)), "popularity": float(np.mean(popularity)),
+        "interval": (low, high), "better": low > 0,
+    }
