@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import time
+from collections import Counter
 
 import pytest
 import torch
@@ -118,3 +119,37 @@ def build_sharded(sharding, kernel="dense", features=None):
         plan=ShardingPlan({"0": plan}),
         sharders=[sharder],
     )
+
+
+def batch(f0, f1=()):
+    """Two bags per feature: all the feature's rows, then none."""
+    return examples().KeyedJaggedTensor(
+        keys=["f0", "f1"],
+        values=torch.tensor([*f0, *f1], dtype=torch.long),
+        lengths=torch.tensor([len(f0), 0, len(f1), 0]),
+    )
+
+
+def look_up(model, f0, f1=()):
+    return model(batch(f0, f1)).values().sum()
+
+
+def over_ranks(counts):
+    """Sum a Counter over all ranks."""
+    every_rank = [None] * dist.get_world_size()
+    dist.all_gather_object(every_rank, counts)
+    return sum(every_rank, Counter())
+
+
+def expect(actual, expected, what):
+    assert actual == expected, f"{what}: got {actual}, expected {expected}"
+
+
+def expect_error(error_type, words, fn):
+    try:
+        fn()
+    except error_type as error:
+        for word in words:
+            assert word in str(error), f"{word!r} is not in {str(error)!r}"
+    else:
+        raise AssertionError(f"{error_type.__name__} was not raised")

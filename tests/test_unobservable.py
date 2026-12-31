@@ -8,8 +8,8 @@ from embedguard import EmbedGuard, UnobservableTableError
 from tests.helpers import examples
 
 
-class ShardedLike(nn.Module):
-    """TorchRec's sharded layout: bare placeholders whose forward never runs."""
+class OtherCollection(nn.Module):
+    """Has embedding_bags like TorchRec's collections, but holds placeholders that never run."""
 
     def __init__(self, *table_names):
         super().__init__()
@@ -31,21 +31,28 @@ def hook_count(model):
     )
 
 
-def test_sharded_layout_is_refused():
+def test_a_collection_that_is_not_from_torchrec_is_refused():
     with pytest.raises(UnobservableTableError, match="t_item_id"):
-        EmbedGuard(ShardedLike())
+        EmbedGuard(OtherCollection())
+
+
+def test_a_lookalike_with_real_embedding_bags_is_refused_too():
+    model = OtherCollection()
+    model.embedding_bags["t_real"] = nn.EmbeddingBag(4, 2)
+    with pytest.raises(UnobservableTableError, match="t_real"):
+        EmbedGuard(model)
 
 
 def test_error_names_every_unobservable_table_and_the_reason():
-    model = nn.ModuleList([ShardedLike("t_a", "t_b"), ShardedLike("t_c")])
+    model = nn.ModuleList([OtherCollection("t_a", "t_b"), OtherCollection("t_c")])
     with pytest.raises(UnobservableTableError) as error:
         EmbedGuard(model)
-    for text in ("t_a", "t_b", "t_c", "sharded models are not supported yet"):
+    for text in ("t_a", "t_b", "t_c", "is not a TorchRec EmbeddingBagCollection"):
         assert text in str(error.value)
 
 
 def test_only_selected_tables_are_checked():
-    model = nn.ModuleList([build_ebc(5, 5, 4), ShardedLike("t_other")])
+    model = nn.ModuleList([build_ebc(5, 5, 4), OtherCollection("t_other")])
     with pytest.raises(UnobservableTableError, match="t_other"):
         EmbedGuard(model)
     with EmbedGuard(model, table_names=["t_item_id"]) as guard:
@@ -58,7 +65,7 @@ def test_unknown_table_name_is_refused():
 
 
 def test_refused_model_is_left_untouched(tmp_path):
-    model = nn.ModuleList([build_ebc(5, 5, 4), ShardedLike("t_other")])
+    model = nn.ModuleList([build_ebc(5, 5, 4), OtherCollection("t_other")])
     log_path = tmp_path / "log.jsonl"
     with pytest.raises(UnobservableTableError):
         EmbedGuard(model, log_path=str(log_path))

@@ -7,42 +7,52 @@ import torch.nn as nn
 from embedguard._torchrec import torchrec_import_error
 from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
-from embedguard.observe import LookupRecord, PlainObserver, TableObserver
+from embedguard.observe import LookupRecord, PlainObserver, ShardedObserver, TableObserver
 from embedguard.stats import StatAccumulator
 from embedguard.log import JSONLLogger
 
 
-def _find_ebcs(model: nn.Module) -> dict:
-    """Find all EmbeddingBagCollection modules in the model tree."""
+def _collection_types() -> tuple[type, ...]:
+    """Return TorchRec's unsharded and sharded collection classes, or () without TorchRec."""
     try:
+        from torchrec.distributed.embeddingbag import ShardedEmbeddingBagCollection
         from torchrec.modules.embedding_modules import EmbeddingBagCollection
     except ImportError:
-        EmbeddingBagCollection = None
+        return ()
     except OSError as error:
         raise torchrec_import_error(error) from error
+    return EmbeddingBagCollection, ShardedEmbeddingBagCollection
 
-    ebcs = {}
-    for name, module in model.named_modules():
-        if EmbeddingBagCollection is not None and isinstance(module, EmbeddingBagCollection):
-            ebcs[name] = module
-        elif hasattr(module, "embedding_bags") and isinstance(module.embedding_bags, nn.ModuleDict):
-            ebcs[name] = module
-    return ebcs
+
+def _is_sharded(collection: nn.Module) -> bool:
+    return isinstance(collection, _collection_types()[1:])
+
+
+def _find_ebcs(model: nn.Module) -> dict[str, nn.Module]:
+    """Find all modules in the model tree that hold tables in `embedding_bags`."""
+    types = _collection_types()
+    return {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, types)
+        or isinstance(getattr(module, "embedding_bags", None), nn.ModuleDict)
+    }
 
 
 def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[str]]:
-    """Map each collection to its tables to watch, refusing any that cannot be observed.
-
-    Hooks only see lookups that run through an nn.EmbeddingBag. A sharded
-    collection holds bare placeholders instead, whose forward never runs.
-    """
+    """Map each collection to its tables to watch, refusing any that cannot be observed."""
+    types = _collection_types()
     selected = {}
     unobservable = []
     for ebc_name, ebc in ebcs.items():
         names = [n for n in ebc.embedding_bags if not table_names or n in table_names]
-        unobservable += [
-            n for n in names if not isinstance(ebc.embedding_bags[n], nn.EmbeddingBag)
-        ]
+        if not isinstance(ebc, types):
+            unobservable += names
+        elif not _is_sharded(ebc):
+            # Hooks only see lookups that run through an nn.EmbeddingBag
+            unobservable += [
+                n for n in names if not isinstance(ebc.embedding_bags[n], nn.EmbeddingBag)
+            ]
         if names:
             selected[ebc_name] = names
 
@@ -53,8 +63,8 @@ def _select_tables(ebcs: dict, table_names: list[str] | None) -> dict[str, list[
     if unobservable:
         raise UnobservableTableError(
             f"Cannot observe embedding tables: {', '.join(unobservable)}. "
-            "They are not nn.EmbeddingBag modules, which usually means the model is "
-            "sharded, and sharded models are not supported yet."
+            "Their module is not a TorchRec EmbeddingBagCollection, plain or sharded, or it "
+            "does not look them up through an nn.EmbeddingBag."
         )
 
     counts = Counter(n for names in selected.values() for n in names)
@@ -101,6 +111,9 @@ class EmbedGuard:
             alerts = guard.step()
 
         guard.detach()
+
+    On a sharded model, each rank reports only the lookups that its own shards receive.
+    The ranks' counts are not combined yet.
     """
 
     def __init__(
@@ -122,7 +135,6 @@ class EmbedGuard:
 
         # Find EBCs and attach hooks
         self._hooks_list: list[EBCHooks] = []
-        self._observers: list[TableObserver] = []
         ebcs = _find_ebcs(model)
         if not ebcs:
             raise ValueError(
@@ -132,15 +144,19 @@ class EmbedGuard:
 
         # Check everything before attaching, so a refused model is left untouched
         selected = _select_tables(ebcs, table_names)
+        self._observers: list[TableObserver] = [
+            (ShardedObserver if _is_sharded(ebcs[name]) else PlainObserver)(ebcs[name], tables)
+            for name, tables in selected.items()
+        ]
         self._logger = JSONLLogger(log_path) if log_path else None
 
-        for ebc_name, names in selected.items():
-            hooks = EBCHooks(ebcs[ebc_name], table_names=names)
-            hooks.attach()
-            self._hooks_list.append(hooks)
-            observer = PlainObserver(ebcs[ebc_name], names)
+        for observer in self._observers:
             observer.attach()
-            self._observers.append(observer)
+        for ebc_name, names in selected.items():
+            if not _is_sharded(ebcs[ebc_name]):  # sharded tables get no gradient hooks
+                hooks = EBCHooks(ebcs[ebc_name], table_names=names)
+                hooks.attach()
+                self._hooks_list.append(hooks)
             for tname in names:
                 self._table_stats[tname] = StatAccumulator(window_size)
 
