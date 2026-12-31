@@ -3,11 +3,13 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import asdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 
 import numpy as np
 import pytest
 
+from embedguard.benchmark import run as run_module
 from embedguard.benchmark.__main__ import main
 from embedguard.benchmark.replay import AttackSetting
 from embedguard.benchmark.report import HEADLINE, headline, passes, render
@@ -173,6 +175,28 @@ def test_a_lead_that_may_be_chance_does_not_pass():
     assert verdict(recalls, change=one_lucky_stream) is False
 
 
+def test_only_the_budget_of_the_pass_mark_counts():
+    def only_at(budget):
+        def change(rows):
+            for row in rows:
+                if row["detector"] == "new" and row["budget"] not in (1, budget):
+                    row.update(found=[0] * 100, recall=0.0)
+        return change
+
+    recalls = {"popularity": 0.0, "surge": 0.0, "new": 1.0}
+    assert verdict(recalls, change=only_at(100)) is False
+    assert verdict(recalls, change=only_at(10)) is True
+
+
+def test_only_the_guards_view_counts_for_the_pass_mark():
+    nothing = {"popularity": 0.0, "surge": 0.0, "new": 0.0}
+    everything = {**nothing, "new": 1.0}
+    for guard, full, passed in ((nothing, everything, False), (everything, nothing, True)):
+        made = results(recalls=guard)
+        made["item_full_counts"] = results(recalls=full)["item_full_counts"]
+        assert headline(made, np.random.default_rng(0))["passes"]["new"] is passed
+
+
 def test_baselines_never_pass():
     recalls = {"popularity": 1.0, "surge": 0.0}
     assert verdict(recalls, "popularity") is False
@@ -194,6 +218,59 @@ def test_report_shows_a_pass_and_what_is_not_measurable():
     )))
     assert "`new`: passes" in text
     assert "not measurable" in text
+
+
+def test_report_keeps_the_two_views_apart():
+    made = results(recalls={"popularity": 0.0, "surge": 0.2})
+    made["item_full_counts"] = results(
+        recalls={"popularity": 0.0, "surge": 0.8}
+    )["item_full_counts"]
+    made["headline"] = headline(made, np.random.default_rng(0))
+    table = render(made).split("## Every setting")[1].split("\n## ")[0]
+    lines = [line for line in table.splitlines() if "| surge |" in line]
+    assert len(lines) == 8  # two settings, four groups
+    for line in lines:
+        assert "| surge | - | 20% | 20% | - | 80% | 80% |" in line
+
+
+def test_headline_interval_is_that_of_the_recall():
+    made = results(recalls={"popularity": 0.0, "surge": 0.4})
+    for row in made["item"]:
+        if row["found"] and row["detector"] == "surge":
+            # Everything in 8 of the 20 streams, so the recall depends on which are drawn
+            row["found"] = [int(stream < 8) for stream in row["streams"]]
+    rows = headline(made, np.random.default_rng(0))["detectors"]
+    low, high = next(
+        r["interval"] for r in rows
+        if (r["detector"], r["view"], r["budget"]) == ("surge", "guard", 10)
+    )
+    assert 0.05 < low < 0.3 and 0.5 < high < 0.8
+
+
+def test_streams_keep_their_order_whichever_finishes_first(monkeypatch):
+    seen = {}
+
+    def table(name):
+        def rows(parts, *_):
+            seen[name] = parts
+            return {} if name == "success" else []
+        return rows
+
+    names = ("item", "item_full_counts", "user", "success")
+    monkeypatch.setattr(
+        run_module, "_run_stream", lambda c, position, seed: dict.fromkeys(names, position)
+    )
+    # Threads, because a new process would not see these replacements
+    monkeypatch.setattr(
+        run_module, "ProcessPoolExecutor", lambda jobs, context: ThreadPoolExecutor(jobs)
+    )
+    monkeypatch.setattr(run_module, "as_completed", lambda waiting: reversed(list(waiting)))
+    monkeypatch.setattr(run_module, "recall_rows", table("item"))
+    monkeypatch.setattr(run_module, "user_rows", table("user"))
+    monkeypatch.setattr(run_module, "success_rows", table("success"))
+    monkeypatch.setattr(run_module, "headline", lambda *_: {})
+    run_module.run(replace(DEFAULT, stream_seeds=(0, 1, 2)), seed=0, jobs=3)
+    assert seen == dict.fromkeys(("item", "user", "success"), [0, 1, 2])
 
 
 def test_command_writes_the_same_results_twice(tmp_path):
