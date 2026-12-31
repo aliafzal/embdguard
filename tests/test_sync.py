@@ -335,3 +335,16 @@ def test_mix_follows_splitmix64():
     for turn in (0, 1, 1_000_000):
         mixed = [number % 2**64 for number in _mix(torch.tensor(rows), turn).tolist()]
         assert mixed == [expected(row, turn) for row in rows]
+
+
+def check_warning_as_error_raises_on_all_ranks(rank):
+    model = build_sharded("data_parallel")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*top_k")
+        with EmbedGuard(model, top_k=1) as guard:
+            look_up(model, f0=[1, 2]).backward()
+            expect_error(UserWarning, ["t_a", "top_k"], guard.step)
+
+
+def test_a_warning_turned_into_an_error_raises_on_all_ranks():
+    run_ranks(check_warning_as_error_raises_on_all_ranks, 2, 2)

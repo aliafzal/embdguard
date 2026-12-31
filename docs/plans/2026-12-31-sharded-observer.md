@@ -165,7 +165,7 @@ def combine(local: dict[str, torch.Tensor], error: str | None, top_k: int,
 - [x] `missed_at_most` is the sum over ranks of the smallest count each rank sent, using 0 for a rank that sent all its rows.
 - [x] Use the collection's `_env.process_group`, which covers all replicas under 2D parallelism, and a tensor device that suits its backend.
 - [x] `EmbedGuard` gains `top_k: int = 1000`. On a sharded model, `step()` stores records, and on every `check_interval`-th step it combines them, pushes `accessed_ids` (sorted), `row_counts` (in the same order), `n_lookups` and `missed_at_most`, then runs the detectors. All ranks then hold the same input and return the same alerts. An alert's step is the step of the exchange. `n_accessed` is not reported, because distinct rows cannot be summed over ranks.
-- [x] Warn once per table, on global rank 0, when `missed_at_most` is above 0.
+- [x] Warn once per table, on global rank 0, when `missed_at_most` is above 0. If warnings are errors, every rank raises.
 - [x] With `log_path` set on a sharded model, only global rank 0 opens and writes the file. All ranks hold the same totals and alerts, so nothing is lost. Test that two ranks given the same path write each line once.
 - [x] Every rank must call `guard.step()` the same number of times. Say so in its docstring.
 - [x] Write the failing tests, with two processes:
@@ -191,9 +191,9 @@ def test_all_ranks_return_the_same_alerts():
 
 **Files:** Create `examples/sharded.py`; Modify `README.md`, `docs/ROADMAP.md`, `.github/workflows/test.yml`; Test `tests/test_sharded_example.py`
 
-- [ ] `examples/sharded.py` runs under `torchrun --nproc_per_node 2`, on CPU with gloo when there is no GPU. It shards the example two-tower model row-wise, trains 30 steps on random data with `AccessFrequencyDetector`, and rank 0 prints the number of alerts.
-- [ ] Test: run it with `subprocess` through `torchrun`, and assert exit code 0 and that the output contains `alerts`.
-- [ ] README: replace "Sharded TorchRec models are not supported yet" with what works, and list what is refused: virtual tables, tables whose IDs are renumbered (managed collision and ITEP), other embedding modules unless `table_names` is given, and weight or gradient detectors. Say that plain `nn.Embedding` layers are not watched and not reported. Say that sharded support is tested on CPU only.
-- [ ] Measure how long the sharded tests take in CI and state it in the pull request. If they add more than 5 minutes, run them in their own job.
-- [ ] Verify: all CI jobs are green, and the `torchrec` job reports 0 skipped.
-- [ ] Commits: `Add a sharded training example`, `Describe sharded support in the README`
+- [x] `examples/sharded.py` runs under `torchrun --nproc_per_node 2`, on CPU with gloo when there is no GPU. It shards the example two-tower model row-wise, trains 30 steps on random data with `AccessFrequencyDetector`, and rank 0 prints the number of alerts.
+- [x] Test: run it with `subprocess` through `torchrun`, and assert exit code 0 and that the output contains `alerts`.
+- [x] README: replace "Sharded TorchRec models are not supported yet" with what works, and list what is refused: virtual tables, tables whose IDs are renumbered (managed collision and ITEP), other embedding modules unless `table_names` is given, and weight or gradient detectors. Say that plain `nn.Embedding` layers are not watched and not reported. Say that sharded support is tested on CPU only.
+- [x] Measure how long the sharded tests take in CI and state it in the pull request. If they add more than 5 minutes, run them in their own job.
+- [x] Verify: all CI jobs are green, and the `torchrec` job reports 0 skipped.
+- [x] Commits: `Add a sharded training example`, `Describe sharded support in the README`
