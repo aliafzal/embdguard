@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,40 @@ def test_two_gpus_are_required(setup, tmp_path, monkeypatch, gpus):
     else:
         with pytest.raises(RuntimeError, match="two GPUs"):
             exec(cell(1), exec_setup)
+
+
+def test_the_sharded_example_must_use_the_gpus(setup, tmp_path):
+    torchrun = tmp_path / "env" / "bin" / "torchrun"
+    torchrun.parent.mkdir(parents=True)
+    setup.update(work=tmp_path, repo=tmp_path)
+
+    torchrun.write_text("#!/bin/sh\necho 'Backend gloo, device cpu'\n")
+    torchrun.chmod(0o755)
+    with pytest.raises(RuntimeError, match="Sharded example"):
+        exec(cell(6), setup)
+
+    torchrun.write_text("#!/bin/sh\necho 'Backend nccl, device cuda'\n")
+    exec(cell(6), setup)
+    assert setup["results"]["Sharded example"] == "Backend nccl, device cuda"
+
+
+def test_skipped_tests_are_collected_in_jupyter(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")  # as Jupyter's kernel does
+    (tmp_path / "tests").mkdir()
+    for name in re.findall(r"tests/\w+\.py", cell(7)):
+        (tmp_path / name).write_text("")
+    (tmp_path / "tests" / "test_sync.py").write_text(
+        "import pytest\n"
+        "def test_passes(): pass\n"
+        "def test_skips(): pytest.skip('4 ranks need 4 GPUs, but there are 2')\n"
+    )
+    names = {"python": sys.executable, "repo": tmp_path}
+    exec(cell(0), names)  # here, because it copies FORCE_COLOR
+    exec(cell(7), names)
+    assert len(names["skipped"]) == 1
+    assert names["skipped"][0].endswith("4 ranks need 4 GPUs, but there are 2")
+    assert "1 passed, 1 skipped" in names["results"]["Tests"]
+    assert "\x1b" not in names["skipped"][0] + names["results"]["Tests"]
 
 
 def test_the_summary_needs_every_step(setup, capsys):
