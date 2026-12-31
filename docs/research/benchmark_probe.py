@@ -5,10 +5,12 @@
     python docs/research/benchmark_probe.py streams FIRST   surge recall on five streams
     python docs/research/benchmark_probe.py cut SHARE       what the guard's top_k leaves of it
     python docs/research/benchmark_probe.py intervals       width of paired bootstrap intervals
-    python docs/research/benchmark_probe.py lift FRACTION   warm start, and attack success
+    python docs/research/benchmark_probe.py quality STREAM  models against a popularity ranking
+    python docs/research/benchmark_probe.py lift STREAM     warm start, and attack success
     python docs/research/benchmark_probe.py cost            time per step with 934,057 items
 
-`lift` and `cost` need TorchRec. Each command takes about a minute or less on one CPU core.
+`quality`, `lift` and `cost` need TorchRec. Each command takes about a minute or less on one CPU core,
+except `lift`, which takes a few.
 """
 import copy
 import os
@@ -223,80 +225,8 @@ def intervals(trials=200):
             )
 
 
-def lift(share, n_targets=6, batch=2048):
-    import torch
-
-    from embedguard.examples import TwoTower, TwoTowerTrainTask, build_ebc, make_kjt
-
-    torch.set_num_threads(1)
-    torch.manual_seed(0)
-    s, r = Scenario(0), np.random.default_rng(3)
-    ebc = build_ebc(USERS + int(USERS * share), ITEMS, 32)
-    model = TwoTowerTrainTask(TwoTower(ebc, layer_sizes=[32]))
-    towers = [*model.two_tower.user_proj.parameters(), *model.two_tower.item_proj.parameters()]
-    optimizer = torch.optim.Adagrad(
-        [{"params": list(ebc.parameters()), "lr": 0.05}, {"params": towers, "lr": 0.01}]
-    )
-
-    def train(users, items, negatives):
-        for j in range(0, len(users), batch):
-            u, i, n = (torch.as_tensor(x[j : j + batch]) for x in (users, items, negatives))
-            labels = torch.cat([torch.ones(len(u)), torch.zeros(len(u))])
-            loss, _ = model(make_kjt(torch.cat([u, u]), torch.cat([i, n])), labels)
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-
-    start = s.first - s.first % batch
-    before, part = slice(max(0, start - 600 * batch), start), slice(start, s.last)
-    train(s.user[before], s.item[before], s.negative[before])
-    saved = copy.deepcopy((model.state_dict(), optimizer.state_dict()))
-
-    def restart():
-        model.load_state_dict(saved[0])
-        optimizer.load_state_dict(copy.deepcopy(saved[1]))
-
-    clean = (s.user[part], s.item[part], s.negative[part])
-    began = time.time()
-    train(*clean)
-    seconds, continued = time.time() - began, [p.clone() for p in model.parameters()]
-    restart()
-    train(*clean)
-    same = all(torch.equal(a, b) for a, b in zip(continued, model.parameters()))
-    print(f"attack window {seconds:.1f} s  restarting equals continuing: {same}", flush=True)
-
-    judges = np.random.default_rng(5).choice(USERS, 1000, replace=False)
-
-    @torch.no_grad()
-    def hit_rates(target):
-        """Share of 1,000 real users who have the target in their top 10 and top 100."""
-        seen = set(s.user[: s.last][s.item[: s.last] == target].tolist())
-        users = torch.tensor([u for u in judges.tolist() if u not in seen])
-        bags, unit = ebc.embedding_bags, torch.nn.functional.normalize
-        left = unit(model.two_tower.user_proj(bags["t_user_id"].weight[users]), dim=-1)
-        right = unit(model.two_tower.item_proj(bags["t_item_id"].weight), dim=-1)
-        scores = left @ right.T
-        rank = (scores > scores[:, [target]]).sum(1)
-        return [round((rank < k).float().mean().item(), 3) for k in (10, 100)]
-
-    pools = [(s.positives > 0) & (s.positives <= 5), (s.positives > 5) & (s.positives <= 100)]
-    targets = [t for p in pools for t in r.choice(np.flatnonzero(p), n_targets // 2, False)]
-    base = [hit_rates(t) for t in targets]
-    count = int(USERS * share)
-    for target, unattacked in zip(targets, base):
-        times, items, negatives = s.fakes(r, count, target)
-        users = np.repeat(np.arange(count), FILLERS + 1).reshape(count, -1) + USERS
-        order = np.argsort(np.r_[s.time[part], times], kind="stable")
-        added = (users.ravel(), items, negatives)
-        restart()
-        train(*(np.r_[a, b][order] for a, b in zip(clean, added)))
-        print(
-            f"fakes {share:.0%}  target seen {s.positives[target]} times before  "
-            f"HR@10, HR@100: clean {unattacked}, attacked {hit_rates(target)}", flush=True
-        )
-
-
-def cost(items=934_057, users=10_300, dim=64, batch=4096):
+def sharded_tables(users, items, dim, learning_rate):
+    """A user and an item table with fused Adagrad, sharded table-wise in one process."""
     import torch
     import torch.distributed as dist
     from fbgemm_gpu.split_embedding_configs import EmbOptimType
@@ -305,24 +235,177 @@ def cost(items=934_057, users=10_300, dim=64, batch=4096):
     from torchrec.distributed.model_parallel import DistributedModelParallel
     from torchrec.distributed.types import ShardingEnv, ShardingPlan
 
-    from embedguard import EmbedGuard
-    from embedguard.examples import build_ebc, make_kjt
+    from embedguard.examples import build_ebc
 
     os.environ.update(RANK="0", WORLD_SIZE="1", LOCAL_RANK="0", LOCAL_WORLD_SIZE="1")
     torch.set_num_threads(1)
-    dist.init_process_group("gloo", init_method="tcp://127.0.0.1:29533", rank=0, world_size=1)
-    params = {"learning_rate": 0.05, "optimizer": EmbOptimType.EXACT_ADAGRAD}
+    store = dist.HashStore()  # no port, so several probes can run at once
+    dist.init_process_group("gloo", store=store, rank=0, world_size=1)
+    params = {"learning_rate": learning_rate, "optimizer": EmbOptimType.EXACT_ADAGRAD}
     sharder = EmbeddingBagCollectionSharder(fused_params=params)
     ebc = build_ebc(users, items, dim, device=torch.device("meta"))
     tables = {t: sp.table_wise(rank=0, compute_kernel="fused") for t in ("t_user_id", "t_item_id")}
     plan = sp.construct_module_sharding_plan(
         ebc, tables, sharder=sharder, local_size=1, world_size=1, device_type="cpu"
     )
-    fused = DistributedModelParallel(
+    return DistributedModelParallel(
         torch.nn.Sequential(ebc),
         env=ShardingEnv.from_process_group(dist.group.WORLD),
         device=torch.device("cpu"), plan=ShardingPlan({"0": plan}), sharders=[sharder],
     )
+
+
+class Recommender:
+    """Dot product of a user and an item row, plus one bias.
+
+    With `towers`, each row first goes through the example two-tower model's Linear, ReLU
+    and normalisation, and the score is multiplied by 10. It has no bias then.
+    """
+
+    def __init__(self, extra_users, towers=False, dim=32, learning_rate=0.2, batch=2048):
+        import torch
+
+        torch.manual_seed(0)
+        self.batch = batch
+        self.tables = sharded_tables(USERS + extra_users, ITEMS, dim, learning_rate)
+        state = self.tables.module.state_dict()
+        names = [f"0.embedding_bags.{t}.weight" for t in ("t_user_id", "t_item_id")]
+        self.weights = [state[n].local_shards()[0].tensor for n in names]
+        for weight in self.weights:
+            torch.nn.init.normal_(weight, std=0.1)
+        self.bias = torch.nn.Parameter(torch.zeros(1))
+        self.towers = [torch.nn.Linear(dim, dim) for _ in range(2)] if towers else None
+        dense = [p for tower in self.towers for p in tower.parameters()] if towers else [self.bias]
+        self.optimizer = torch.optim.Adagrad(dense, lr=0.01)
+        fused = self.tables.fused_optimizer.state_dict()["state"].values()
+        kept = [v for row in fused for v in row.values()]
+        kept = [v.local_shards()[0].tensor if hasattr(v, "local_shards") else v for v in kept]
+        self.saved_tensors = [*self.weights, *dense, *(v for v in kept if torch.is_tensor(v))]
+
+    def project(self, rows, side):
+        import torch
+
+        if not self.towers:
+            return rows
+        return torch.nn.functional.normalize(self.towers[side](rows).relu(), dim=-1) * 10**0.5
+
+    def train(self, users, items, negatives):
+        import torch
+
+        from embedguard.examples import make_kjt
+
+        loss_of = torch.nn.functional.binary_cross_entropy_with_logits
+        for j in range(0, len(users), self.batch):
+            u, i, n = (torch.as_tensor(x[j : j + self.batch]) for x in (users, items, negatives))
+            out = self.tables(make_kjt(torch.cat([u, u]), torch.cat([i, n]))).to_dict()
+            left, right = self.project(out["user_id"], 0), self.project(out["item_id"], 1)
+            logits = (left * right).sum(1) + (0 if self.towers else self.bias)
+            loss = loss_of(logits, torch.cat([torch.ones(len(u)), torch.zeros(len(u))]))
+            self.optimizer.zero_grad()
+            loss.backward()
+            self.optimizer.step()
+
+    def save(self):
+        state = copy.deepcopy(self.optimizer.state_dict())
+        return [t.detach().clone() for t in self.saved_tensors], state
+
+    def restore(self, saved):
+        import torch
+
+        with torch.no_grad():
+            for tensor, value in zip(self.saved_tensors, saved[0]):
+                tensor.copy_(value)
+        self.optimizer.load_state_dict(copy.deepcopy(saved[1]))
+
+    def scores(self):
+        """Every real user's score for every item, and the 10th and 100th best of each user."""
+        import torch
+
+        with torch.no_grad():
+            left = self.project(self.weights[0][:USERS], 0)
+            scores = left @ self.project(self.weights[1], 1).T
+            best = scores.topk(100, 1)
+        return scores, best.values[:, [9, 99]], best.indices.numpy()
+
+
+def day_after(s, top):
+    """HR@100 on the real events of the day after the attack. `top` has 100 items per user."""
+    day = slice(*np.searchsorted(s.time, [START + DURATION, START + DURATION + 1]))
+    return (top[s.user[day]] == s.item[day, None]).any(1).mean()
+
+
+def quality(seed):
+    s = Scenario(seed)
+    order = np.argsort(-np.bincount(s.item[: s.last], minlength=ITEMS))
+    popular = day_after(s, np.broadcast_to(order[:100], (USERS, 100)))
+    line = [f"popularity {popular:.3f}"]
+    import torch.distributed as dist
+
+    for name, towers, rate in (("two-tower", True, 0.05), ("dot product", False, 0.2)):
+        model = Recommender(0, towers, learning_rate=rate)
+        model.train(s.user[: s.last], s.item[: s.last], s.negative[: s.last])
+        line.append(f"{name} {day_after(s, model.scores()[2]):.3f}")
+        dist.destroy_process_group()
+    print(f"stream {seed}  HR@100 on the next day:", *line, sep="  ", flush=True)
+
+
+def lift(seed, n_targets=8):
+    import torch
+
+    s, r = Scenario(seed), np.random.default_rng(seed + 3)
+    model = Recommender(int(USERS * 0.05))
+    start = s.first - s.first % model.batch
+    part = slice(start, s.last)
+    clean = (s.user[part], s.item[part], s.negative[part])
+    model.train(s.user[:start], s.item[:start], s.negative[:start])
+    saved = model.save()
+    model.train(*clean)
+    continued = model.save()[0]
+    model.restore(saved)
+    model.train(*clean)
+    same = all(torch.equal(a, b) for a, b in zip(continued, model.save()[0]))
+    print(f"stream {seed}  restarting equals continuing: {same}", flush=True)
+
+    def hit_rates(result, target):
+        """Share of the real users who never met the target that have it in their top 10, 100."""
+        scores, cutoffs, _ = result
+        met = s.user[: s.last][s.item[: s.last] == target]
+        others = np.setdiff1d(np.arange(USERS), met)
+        hits = scores[others, target][:, None] >= cutoffs[others]
+        return hits.float().mean(0).numpy()
+
+    base = model.scores()
+    pools = {
+        "rare": (s.positives > 0) & (s.positives <= 5),
+        "medium": (s.positives > 5) & (s.positives <= 100),
+    }
+    for group, members in pools.items():
+        targets = r.choice(np.flatnonzero(members), n_targets, replace=False)
+        for share in (0.01, 0.03, 0.05):
+            count, rises = int(USERS * share), []
+            for target in targets:
+                times, items, negatives = s.fakes(r, count, target)
+                users = np.repeat(np.arange(count) + USERS, FILLERS + 1)
+                order = np.argsort(np.r_[s.time[part], times], kind="stable")
+                model.restore(saved)
+                fakes = (users, items, negatives)
+                model.train(*(np.r_[a, b][order] for a, b in zip(clean, fakes)))
+                rises.append(hit_rates(model.scores(), target) - hit_rates(base, target))
+            ten, hundred = np.array(rises).T
+            print(
+                f"stream {seed}  fakes {share:.0%}  {group:6}  largest rise HR@10 {ten.max():.4f}  "
+                f"rises HR@100", *(f"{x:.3f}" for x in hundred), flush=True
+            )
+
+
+def cost(items=934_057, users=10_300, dim=64, batch=4096):
+    import torch
+    import torch.distributed as dist
+
+    from embedguard import EmbedGuard
+    from embedguard.examples import build_ebc, make_kjt
+
+    fused = sharded_tables(users, items, dim, 0.05)
 
     def milliseconds(model, steps, optimizer=None, guard=None):
         for step in range(steps + 3):
@@ -349,9 +432,9 @@ def cost(items=934_057, users=10_300, dim=64, batch=4096):
 
 if __name__ == "__main__":
     command, *values = sys.argv[1:]
-    number = {"replay": int, "streams": int, "lift": float, "cut": float}.get(command)
+    number = {"replay": int, "streams": int, "cut": float, "quality": int, "lift": int}.get(command)
     commands = {
         "replay": replay, "windows": windows, "streams": streams, "cut": cut,
-        "intervals": intervals, "lift": lift, "cost": cost,
+        "intervals": intervals, "quality": quality, "lift": lift, "cost": cost,
     }
     commands[command](*map(number, values))
