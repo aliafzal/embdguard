@@ -57,7 +57,7 @@ class PlainObserver:   # PlainObserver(collection, tables)
 
 A lookup is recorded when its output requires a gradient and `collection.training` is true. It completes when a hook on its output tensor first fires. `collect()` returns completed records and drops any older one that never completed. Newer incomplete ones stay for the next call.
 
-- [ ] Write the failing tests, on a table `t` with features `f0` and `f1`. They need TorchRec:
+- [x] Write the failing tests, on a table `t` with features `f0` and `f1`. They need TorchRec:
 
 ```python
 def test_both_features_of_a_table_are_recorded():
@@ -81,10 +81,10 @@ def test_forward_without_backward_is_dropped():
     assert observer.collect() == []
 ```
 
-- [ ] `EBCHooks` keeps only its backward hook, for the experimental gradient detectors. The guard takes `accessed_ids` (sorted, distinct) and `n_accessed` from the records, and gains a stat `n_lookups`, which counts duplicates.
-- [ ] A step with no completed lookup pushes no lookup stats for that table.
-- [ ] Verify: `pytest tests/` passes, and the first test fails on the old code.
-- [ ] Commit: `Count every feature of a table`
+- [x] `EBCHooks` keeps only its backward hook, for the experimental gradient detectors. The guard takes `accessed_ids` (sorted, distinct) and `n_accessed` from the records, and gains a stat `n_lookups`, which counts duplicates.
+- [x] A step with no completed lookup pushes no lookup stats for that table.
+- [x] Verify: `pytest tests/` passes, and the first test fails on the old code.
+- [x] Commit: `Count every feature of a table`
 
 ### Task 2: Record lookups of a sharded collection
 
