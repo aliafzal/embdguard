@@ -79,6 +79,23 @@ def test_unknown_device_is_refused(): ...
 - [x] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed. State in the pull request that the `cuda` path was not run.
 - [x] Commit: `Let the sharded tests run on GPUs`
 
+### Task 2b: Skip the tests with two hosts on GPUs
+
+Found while task 2 was built. It does not depend on task 3 and can be done before or after it, in a pull request of its own.
+
+With `cuda` and four GPUs, `test_rows_match_the_batches[4-2]` is expected to fail for a reason that is not the package's. It acts as two hosts of two ranks. TorchRec 1.9.2 numbers the GPUs of each host from 0 (`placement` in `torchrec/distributed/sharding_plan.py` uses `rank % local_size`), but the tests number them by global rank, because all their "hosts" share one machine. A `cuda` sharding plan for 4 ranks on 2 hosts, built without a GPU, places ranks 2 and 3 on `cuda:0` and `cuda:1`, both row-wise and in a grid. Their tensors would be on `cuda:2` and `cuda:3`, and PyTorch's `ShardedTensor` raises `ValueError` when the two differ. The failure itself was not seen, because no GPU was available.
+
+The tests skip this case. Correcting the placements after the sharding plan is built was considered and left out: it would change what TorchRec made, nobody could check it on a GPU, and the check this plan prepares uses two GPUs.
+
+**Files:** Modify `tests/sharded.py`; Test `tests/test_run_ranks.py`
+
+- [ ] Write the failing test: with `DEVICE` "cuda", 4 GPUs and `mp.spawn` replaced, `run_ranks(fn, 4, 2)` raises `pytest.skip.Exception` that names the 2 hosts and starts no rank, while `run_ranks(fn, 4, 4)` does start them.
+- [ ] `_require_gpus` also takes `ranks_per_host`, and skips if it is smaller than `world_size`. This comes last: missing GPUs and a TorchRec that does not load still fail, and too few GPUs still give both numbers. With `cpu`, nothing changes.
+- [ ] In `tests/test_run_ranks.py`, where a failure is expected, a skip must fail the test. Today `pytest.raises(pytest.fail.Exception)` lets it through, and the test counts as skipped.
+- [ ] Expected: grid sharding is not checked on GPUs, whatever their number. The notebook and the README must not claim it.
+- [ ] Verify: `pytest tests/ -rs` passes with 0 skipped where TorchRec is installed.
+- [ ] Commit: `Skip the tests with two hosts on GPUs`
+
 ### Task 3: A notebook for the two-GPU check
 
 **Files:** Create `kaggle/two-gpu-check/two-gpu-check.ipynb`, `kaggle/two-gpu-check/README.md`; Modify `README.md`, `docs/ROADMAP.md`; Test `tests/test_two_gpu_notebook.py`
