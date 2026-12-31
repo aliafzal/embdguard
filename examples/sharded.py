@@ -89,6 +89,7 @@ def main() -> None:
     guard.detach()
     if rank == 0:
         print(f"{n_alerts} alerts in {STEPS} steps on {dist.get_world_size()} ranks")
+        print(f"Backend {dist.get_backend()}, device {device.type}")
     dist.destroy_process_group()
 
 
