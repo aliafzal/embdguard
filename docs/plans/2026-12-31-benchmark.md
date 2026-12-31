@@ -76,12 +76,12 @@ def paired_interval(a, b, stream, rng, level=0.983, samples=10_000) -> tuple[flo
     # a, b: 1 or 0 per target; stream: the stream each target belongs to
 ```
 
-- [ ] `flag` keeps entries scoring at or above the threshold, then at most `allowance` of them, highest score first, ties by window and then row. A row flagged in two windows uses two flags. The limit can only remove flags, so it never helps a detector.
-- [ ] `choose_threshold` returns the score of the last entry that fits the allowance in the clean tuning period. If fewer entries exist than fit, it returns the lowest score.
-- [ ] A budget is not measurable if its allowance is 0 in the tuning or the test period. Both functions then return `None`, and reports say "not measurable". The seven test days of the default stream hold 700,000 lookups, so a budget of 1 is not measurable there. A one-day attack holds 100,000 lookups and one full window, so only 100 is measurable there.
-- [ ] `target_rank` is the target's best place among all rows, each row counted once at its highest score. It is `None` if the target was never scored.
-- [ ] `paired_interval` resamples streams, then targets within each drawn stream, using the same draws for both detectors. In the probe, surge recall at 50 flags per million ran from 0.00 to 1.00 over ten streams, and resampling targets alone would hide that. It raises `ValueError` for fewer than two streams.
-- [ ] Write the failing tests:
+- [x] `flag` keeps entries scoring at or above the threshold, then at most `allowance` of them, highest score first, ties by window and then row. A row flagged in two windows uses two flags. The limit can only remove flags, so it never helps a detector.
+- [x] `choose_threshold` returns the score of the last entry that fits the allowance in the clean tuning period. If fewer entries exist than fit, it returns the lowest score.
+- [x] A budget is not measurable if its allowance is 0 in the tuning or the test period. Both functions then return `None`, and reports say "not measurable". The seven test days of the default stream hold 700,000 lookups, so a budget of 1 is not measurable there. A one-day attack holds 100,000 lookups and one full window, so only 100 is measurable there.
+- [x] `target_rank` is the target's best place among all rows, each row counted once at its highest score. It is `None` if the target was never scored.
+- [x] `paired_interval` resamples streams, then targets within each drawn stream, using the same draws for both detectors. In the probe, surge recall at 50 flags per million ran from 0.00 to 1.00 over ten streams, and resampling targets alone would hide that. It raises `ValueError` for fewer than two streams.
+- [x] Write the failing tests:
 
 ```python
 def test_allowance_limits_flags():
@@ -100,8 +100,8 @@ def test_pass_mark_matches_the_design():
     # 0.5 at 10 flags per million
 ```
 
-- [ ] Verify: the tests pass with TorchRec made unimportable.
-- [ ] Commit: `Score detectors by flags per million lookups`
+- [x] Verify: the tests pass with TorchRec made unimportable.
+- [x] Commit: `Score detectors by flags per million lookups`
 
 ### Task 2: Synthetic stream
 
