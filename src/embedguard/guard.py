@@ -230,8 +230,12 @@ class EmbedGuard:
     had, and is 0 if no row was left out. The first time a table loses rows, global rank 0
     warns. Raise ``top_k`` to leave out fewer.
 
-    Statistics are kept per check instead of per step. Only global rank 0 writes to
-    ``log_path``.
+    Statistics are kept per check instead of per step. AccessFrequencyDetector and
+    TemporalAccessDetector note only which rows each entry holds, not ``row_counts``, so on
+    a sharded model they get weaker as ``check_interval`` grows: over a long interval, most
+    rows appear in every check. Keep it at 1 for them.
+
+    Only global rank 0 writes to ``log_path``.
     """
 
     def __init__(
