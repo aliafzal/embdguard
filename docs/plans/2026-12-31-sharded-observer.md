@@ -165,7 +165,7 @@ def combine(local: dict[str, torch.Tensor], error: str | None, top_k: int,
 - [x] `missed_at_most` is the sum over ranks of the smallest count each rank sent, using 0 for a rank that sent all its rows.
 - [x] Use the collection's `_env.process_group`, which covers all replicas under 2D parallelism, and a tensor device that suits its backend.
 - [x] `EmbedGuard` gains `top_k: int = 1000`. On a sharded model, `step()` stores records, and on every `check_interval`-th step it combines them, pushes `accessed_ids` (sorted), `row_counts` (in the same order), `n_lookups` and `missed_at_most`, then runs the detectors. All ranks then hold the same input and return the same alerts. An alert's step is the step of the exchange. `n_accessed` is not reported, because distinct rows cannot be summed over ranks.
-- [x] Warn once per table, on global rank 0, when `missed_at_most` is above 0.
+- [x] Warn once per table, on global rank 0, when `missed_at_most` is above 0. If warnings are errors, every rank raises.
 - [x] With `log_path` set on a sharded model, only global rank 0 opens and writes the file. All ranks hold the same totals and alerts, so nothing is lost. Test that two ranks given the same path write each line once.
 - [x] Every rank must call `guard.step()` the same number of times. Say so in its docstring.
 - [x] Write the failing tests, with two processes:

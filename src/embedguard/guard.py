@@ -439,22 +439,32 @@ class EmbedGuard:
         return stats
 
     def _warn_about_missed_rows(self, totals: dict[str, TableTotals]) -> None:
-        """Warn once per table that detectors do not see all of its rows."""
+        """Warn once per table that detectors do not see all of its rows.
+
+        Only global rank 0 shows the warning. If the user turned warnings into errors, all
+        ranks raise it, because raising on one would leave the others waiting for it.
+        """
         missed = {
             table: total.missed_at_most
             for table, total in totals.items()
             if total.missed_at_most and table not in self._warned
         }
         self._warned.update(missed)
-        if missed and dist.get_rank() == 0:
-            tables = ", ".join(f"{table} (up to {n} lookups)" for table, n in missed.items())
-            warnings.warn(
-                f"More rows were looked up than top_k={self._top_k} lets each rank report, so "
-                f"detectors did not see all rows of: {tables}. No alert does not mean that the "
-                "rows left out are normal. Raise top_k to see more rows. The statistic "
-                "missed_at_most keeps track of this at every check.",
-                stacklevel=4,
-            )
+        if not missed:
+            return
+        tables = ", ".join(f"{table} (up to {n} lookups)" for table, n in missed.items())
+        message = (
+            f"More rows were looked up than top_k={self._top_k} lets each rank report, so "
+            f"detectors did not see all rows of: {tables}. No alert does not mean that the "
+            "rows left out are normal. Raise top_k to see more rows. The statistic "
+            "missed_at_most keeps track of this at every check."
+        )
+        if dist.get_rank() == 0:
+            warnings.warn(message, stacklevel=4)
+        else:
+            # Hides a warning, but still raises it if it is an error
+            with warnings.catch_warnings(record=True):
+                warnings.warn(message, stacklevel=4)
 
     def run_detector(self, detector) -> list:
         """Run a specific detector immediately (outside normal schedule).
