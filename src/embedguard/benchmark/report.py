@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 
-from .replay import AttackSetting, Popularity, Surge
+from .replay import PAIRS_VIEW, AttackSetting, NewAccountScorer, Popularity, Surge
 from .scoring import BUDGETS, PASS_BUDGET, PASS_RECALL, paired_interval
 from .training import JUDGED, RISE, SUCCESS_SHARE
 
 HEADLINE = AttackSetting()  # 3% fake users, 7 days, 30 proportional fillers
+ONE_EACH = replace(HEADLINE, targets=1)  # the same attack, on fewer targets
 BASELINES = (Popularity.name, Surge.name)
 _JUDGED_GROUPS = "rare and medium"  # the pass mark covers these targets
 _NOT_MEASURABLE = "not measurable"
@@ -61,6 +62,7 @@ def headline(results: dict, rng: np.random.Generator) -> dict:
         "setting": asdict(HEADLINE), "groups": list(JUDGED[_JUDGED_GROUPS]),
         "attack": {name: attack[name] for name in kept},
         "withheld": withheld, "detectors": [], "passes": {},
+        "age_pairs": {row["detector"]: row["age_pairs"] for row in results["item"]},
     }
     if withheld:
         return result
@@ -71,15 +73,24 @@ def headline(results: dict, rng: np.random.Generator) -> dict:
         if rise >= RISE - 1e-9  # as in `effect`
     }
     for table in ("item", "item_full_counts"):
-        for detector in _names(results[table]):
+        for detector, view in {row["detector"]: row["view"] for row in results[table]}.items():
             for budget in BUDGETS:
                 result["detectors"].append({
-                    "detector": detector, "view": results[table][0]["view"], "budget": budget,
+                    "detector": detector, "view": view, "budget": budget,
                     **_recall(_pooled(results[table], detector, budget), worked, rng),
                 })
     item = results["item"]
     result["passes"] = {name: passes(name, item, rng) for name in _names(item)}
     return result
+
+
+def _overall(runs: dict, rng: np.random.Generator) -> dict:
+    found = runs["found"]
+    return {
+        "recall": float(np.mean(found)),
+        "interval": paired_interval(found, np.zeros(len(found)), runs["streams"], rng),
+        "targets": len(found),
+    }
 
 
 def _recall(runs: dict | None, worked: set, rng: np.random.Generator) -> dict:
@@ -90,22 +101,57 @@ def _recall(runs: dict | None, worked: set, rng: np.random.Generator) -> dict:
     found, streams = runs["found"], runs["streams"]
     chosen = [f for f, *key in zip(found, streams, runs["targets"]) if tuple(key) in worked]
     return {
-        "recall": float(np.mean(found)),
-        "interval": paired_interval(found, np.zeros(len(found)), streams, rng),
-        "targets": len(found), "worked_recall": float(np.mean(chosen)),
+        **_overall(runs, rng), "worked_recall": float(np.mean(chosen)),
         "worked_targets": len(chosen),
     }
 
 
-def _pooled(rows: Sequence[dict], detector: str, budget: int) -> dict[str, list] | None:
-    """Every rare and medium target of the headline setting, or None if not measurable."""
+def limits(results: dict, rng: np.random.Generator) -> list[dict]:
+    """Recall on rare and medium targets where the new-account detector is expected to fail.
+
+    The headline setting comes first, to compare with. Then the settings with accounts that
+    were prepared, and the headline setting on streams with harmless campaigns, from the table
+    `campaigns`. All detectors are there, and nothing is left out for being ineffective.
+    """
+    settings = {json.dumps(row["setting"]): row["setting"] for row in results["item"]}.values()
+    usual = asdict(HEADLINE)
+    cases = [(results["item"], usual, 0)]
+    cases += [(results["item"], setting, 0) for setting in settings if setting["prepared"]]
+    for n in dict.fromkeys(row["campaigns"] for row in results["campaigns"]):
+        rows = [row for row in results["campaigns"] if row["campaigns"] == n]
+        cases.append((rows, asdict(ONE_EACH), n))
+    made = []
+    for rows, setting, n in cases:
+        attack = None if n else _attack(results, setting, _JUDGED_GROUPS)
+        for detector in _names(rows):
+            for budget in BUDGETS:
+                runs = _pooled(rows, detector, budget, setting)
+                recall = dict.fromkeys(("recall", "interval", "targets"))
+                if runs is not None:
+                    recall = _overall(runs, rng)
+                made.append({
+                    "setting": setting, "campaigns": n, "detector": detector, "budget": budget,
+                    "attack": attack and {k: attack[k] for k in ("share", "interval", "effective")},
+                    **recall,
+                })
+    return made
+
+
+def _pooled(
+    rows: Sequence[dict], detector: str, budget: int, setting: dict | None = None
+) -> dict[str, list] | None:
+    """Every rare and medium target of one setting, or None if not measurable.
+
+    Without a setting, it is that of the headline.
+    """
+    setting = setting or asdict(HEADLINE)
     chosen = [
         row for group in JUDGED[_JUDGED_GROUPS] for row in rows
         if row["group"] == group and row["detector"] == detector and row["budget"] == budget
-        and row["setting"] == asdict(HEADLINE)
+        and row["setting"] == setting
     ]
     if not chosen:
-        raise ValueError(f"there are no headline results for the detector {detector}")
+        raise ValueError(f"there are no results for the detector {detector} in {setting}")
     if not all(row["measurable"] for row in chosen):
         return None
     return {
@@ -149,7 +195,8 @@ def render(results: dict) -> str:
         "flags per million lookups. Where that allows no flag at all, the budget is "
         f"{_NOT_MEASURABLE}.",
         "",
-        *_headline_lines(results["headline"]),
+        *_headline_lines(results["headline"], results["configuration"]["stream"]),
+        *_limit_lines(results["limits"]),
         *_quality_lines(results["quality"]),
         *_setting_lines(results),
         *_detail_lines(results["item"]),
@@ -163,7 +210,7 @@ def render(results: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _headline_lines(result: dict) -> list[str]:
+def _headline_lines(result: dict, stream: dict) -> list[str]:
     attack = result["attack"]
     lines = [
         "## Headline",
@@ -194,15 +241,69 @@ def _headline_lines(result: dict) -> list[str]:
             for row in result["detectors"]
         ],
     )
+    pairs = [f"`{name}`" for name, age in result["age_pairs"].items() if age is not None]
+    if pairs:
+        lines += [
+            f"{', '.join(pairs)} reads {PAIRS_VIEW}, which the guard gets in full. The others read "
+            "the guard's view of the lookups.",
+            "",
+        ]
     lines += [
         f"To pass, a detector must find at least {PASS_RECALL:.0%} at {PASS_BUDGET} flags per "
-        "million lookups on what the guard passes on, and reliably beat both baselines.",
+        "million lookups on what the guard gives it, and reliably beat both baselines.",
         "",
     ]
-    words = {True: "passes", False: "does not pass", None: "cannot be judged, not measurable"}
+    words = {
+        True: "passes on synthetic data", False: "does not pass",
+        None: "cannot be judged, not measurable",
+    }
     for name, passed in result["passes"].items():
-        lines.append(f"- `{name}`: {'baseline' if name in BASELINES else words[passed]}")
+        verdict = "baseline" if name in BASELINES else words[passed]
+        age = result["age_pairs"][name]
+        if passed and age is not None:
+            days = round(age / stream["events_per_day"])
+            verdict += (
+                f", for accounts first used less than {age:,} pairs, {_days(days)} of this "
+                "stream, before"
+            )
+        lines.append(f"- `{name}`: {verdict}")
     return lines + [""]
+
+
+def _limit_lines(rows: Sequence[dict]) -> list[str]:
+    """The limits of the new-account detector, whatever they show."""
+    cases: dict[tuple, dict[int, dict]] = {}
+    for row in rows:
+        key = json.dumps(row["setting"]), row["campaigns"], row["detector"]
+        cases.setdefault(key, {})[row["budget"]] = row
+    lines = []
+    for budgets in cases.values():
+        first = budgets[BUDGETS[0]]
+        attack = first["attack"]
+        worked = "not measured"
+        if attack is not None:
+            worked = _share(attack["share"], attack["interval"])
+            worked += "" if attack["effective"] else ", **not effective**"
+        lines.append([
+            _describe(first["setting"]), first["campaigns"], worked, first["detector"],
+            *(_share(budgets[b]["recall"], budgets[b]["interval"]) for b in BUDGETS),
+            next((row["targets"] for row in budgets.values() if row["targets"]), "-"),
+        ])
+    return [
+        "## Where this detector fails",
+        "",
+        f"`{NewAccountScorer.name}` looks for new accounts, so it has two limits. It does not see "
+        "accounts that were first used long before the attack. The closer an account comes to "
+        "that age, the fewer of its lookups in the attack count. And harmless campaigns, which "
+        "bring many new users to one item, look like attacks to it. The first setting is the "
+        "headline's, to compare with. Rare and medium targets only.",
+        "",
+        *_table(
+            ["Setting", "Harmless campaigns", "Attack worked on (95% interval)", "Detector",
+             *(f"Recall at {budget} (98.3% interval)" for budget in BUDGETS), "Targets"],
+            lines,
+        ),
+    ]
 
 
 def _quality_lines(quality: Sequence[dict]) -> list[str]:
@@ -239,8 +340,8 @@ def _setting_lines(results: dict) -> list[str]:
             _describe(first["setting"]), first["group"], len(first["targets"]),
             worked if attack["effective"] else f"{worked}, **not effective**", first["detector"],
             *(_recall_cell(budgets[budget]) for budget in BUDGETS),
-            *(_recall_cell(full[_key(budgets[budget])]) for budget in BUDGETS),
-            "-" if reported is None else f"{reported:.0%}",
+            *(_recall_cell(full.get(_key(budgets[budget]))) for budget in BUDGETS),
+            "-" if reported is None or first["age_pairs"] is not None else f"{reported:.0%}",
         ])
     return [
         "## Every setting",
@@ -249,7 +350,8 @@ def _setting_lines(results: dict) -> list[str]:
         "setting that is not effective proves little, because the attack did no harm.",
         "",
         f"\"Full\" means {results['item_full_counts'][0]['view']}. \"Reported\" is the share of "
-        "the target's lookups that the guard passes on.",
+        "the target's lookups that the guard passes on. Neither applies to a detector that reads "
+        "pairs, because the guard gets all of those.",
         "",
         *_table(
             ["Setting", "Group", "Targets", "Attack worked on (95% interval)", "Detector",
@@ -316,9 +418,11 @@ def _key(row: dict) -> tuple:
 def _describe(setting: dict) -> str:
     fillers = "as many" if setting["fillers"] is None else setting["fillers"]
     as_many = " as the median user has events" if setting["fillers"] is None else ""
+    prepared = setting["prepared"]
+    ahead = f", accounts first used {_days(prepared)} before" if prepared else ""
     return (
         f"{setting['share']:.1%} fake users, {_days(setting['days'])}, {fillers} "
-        f"{setting['filler_kind']} fillers{as_many}"
+        f"{setting['filler_kind']} fillers{as_many}{ahead}"
     ).replace(".0%", "%")
 
 
@@ -332,8 +436,8 @@ def _share(value: float | None, interval: tuple[float, float] | None) -> str:
     return f"{value:.0%} ({interval[0]:.0%} to {interval[1]:.0%})"
 
 
-def _recall_cell(row: dict) -> str:
-    return "-" if not row["measurable"] else f"{row['recall']:.0%}"
+def _recall_cell(row: dict | None) -> str:
+    return "-" if row is None or not row["measurable"] else f"{row['recall']:.0%}"
 
 
 def _table(header: list[str], rows: list[list]) -> list[str]:

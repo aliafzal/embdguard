@@ -11,7 +11,7 @@ Work goes in order. A step without a plan needs one, reviewed and merged, before
 | 3. Observe sharded models | [sharded-observer](plans/2026-12-31-sharded-observer.md) | Done |
 | 4a. Benchmark on synthetic data | [benchmark](plans/2026-12-31-benchmark.md) | Done |
 | 4b. Yambda-50M loader and published results | To be written, once the dataset's documentation can be read | |
-| 5a. New-account detector, measured against both baselines | [detectors](plans/2026-12-31-detectors.md) | Tasks 1 to 3 of 4 done |
+| 5a. New-account detector, measured against both baselines | [detectors](plans/2026-12-31-detectors.md) | Done |
 | 5b. Drift detector | To be decided after step 5a | |
 | 6. README from measured results, two-GPU check, release 0.1.0 | To be written | |
 
