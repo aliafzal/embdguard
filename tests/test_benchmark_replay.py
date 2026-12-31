@@ -10,13 +10,18 @@ import torch
 from embedguard import EmbedGuard, sync
 from embedguard.benchmark import replay as replay_module
 from embedguard.benchmark.replay import (
-    AttackSetting, FirstSeen, GuardView, Popularity, Surge, describe, draw_targets, item_lookups,
-    plan_attacks, recall_table, replay, reported, user_lookups, user_table,
+    WINDOW, AttackSetting, FirstSeen, GuardView, NewAccountScorer, Popularity, Surge, describe,
+    draw_targets, item_lookups, plan_attacks, recall_table, replay, reported, user_lookups,
+    user_table,
 )
 from embedguard.benchmark.scoring import choose_threshold, flag, target_rank
 from embedguard.benchmark.streams import (
     ATTACK_START, TUNING_START, Events, SyntheticConfig, item_groups, synthetic,
 )
+from embedguard.detectors.new_accounts import NewAccountDetector
+from embedguard.pairs import AGE, WINDOW_PAIRS
+
+from tests.helpers import examples
 
 # 10,000 lookups a day, and windows of 9,600
 SMALL = SyntheticConfig(
@@ -198,6 +203,12 @@ def test_keep_must_cover_the_allowance():
 def test_impossible_scores_are_refused(value, message):
     with pytest.raises(ValueError, match=message):
         replay(np.arange(10), Fixed({3: value}), 0, 10, GuardView(10, 5), window=1)
+
+
+def test_negative_score_outside_keep_is_refused():
+    # Row 3 would be cut before the scores are put together
+    with pytest.raises(ValueError, match="fixed.*negative"):
+        replay(np.arange(10), Fixed({3: -1.0, 5: 1.0}), 0, 10, GuardView(10, 5), window=1, keep=1)
 
 
 def test_a_scorer_must_score_every_row():
@@ -559,3 +570,177 @@ def test_user_table_reports_the_share_of_fake_users():
     for row in found.values():
         assert 0 <= row["fakes_flagged"] <= row["most_possible"]
         assert row["interval"][0] <= row["fakes_flagged"] <= row["interval"][1]
+
+
+# Detectors that read pairs
+
+# 10,000 pairs a day. A window is 24 exchanges in either kind of detector: 9,600 pairs
+PAIRS = replace(SMALL, events_per_day=10_000)
+PAIRS_VIEW = GuardView(exchange=800, top_k=200)
+NEW_ACCOUNTS = NewAccountScorer(window_pairs=9_600, step=400)
+
+
+@pytest.fixture(scope="module")
+def pair_streams():
+    return [synthetic(PAIRS, seed) for seed in range(2)]
+
+
+@pytest.fixture(scope="module")
+def pair_table(pair_streams):
+    settings = [
+        AttackSetting(share=0.01, targets=2), AttackSetting(share=0.01, targets=2, prepared=21)
+    ]
+    return table(
+        pair_streams, settings, PAIRS_VIEW, [Popularity(), Surge(), NEW_ACCOUNTS]
+    )
+
+
+def equal(a, b):
+    return a.n_lookups == b.n_lookups and all(
+        np.array_equal(getattr(a, name), getattr(b, name)) for name in ("window", "row", "score")
+    )
+
+
+def test_default_scorer_has_the_guards_settings():
+    scorer = NewAccountScorer()
+    assert (scorer.window_pairs, scorer.age) == (WINDOW_PAIRS, AGE)
+    assert scorer.name == NewAccountDetector("t_item_id").name
+    # The replay's window and exchange. An exchange has a negative for each positive
+    assert 2 * scorer.window_pairs == WINDOW * GuardView().exchange
+    assert 2 * scorer.step == GuardView().exchange
+
+
+def test_scorer_equals_the_guard():
+    examples()
+    from embedguard.examples import TwoTower, TwoTowerTrainTask, build_ebc
+
+    events = synthetic(replace(PAIRS, items=2_000, days=30, new_items=0), 3)
+    start, end = 171_600, 250_000  # not a multiple of the window
+    scores = NEW_ACCOUNTS.windows(events, start, end)
+    assert set(scores.window.tolist()) == set(range(8)) and scores.n_lookups == 8 * 2 * 9_600
+
+    model = TwoTowerTrainTask(TwoTower(build_ebc(events.n_users, events.n_items, 4)))
+    with pytest.warns(UserWarning, match="detects nothing in the first"):
+        guard = EmbedGuard(model).add_detector(NewAccountDetector(
+            "t_item_id", threshold=0.0, window_pairs=9_600, slots=2**22,
+        ))
+    found = []
+    for i in range(start % 9_600, end, 400):
+        part = slice(i, i + 400)
+        users, rows = torch.from_numpy(events.user[part]), torch.from_numpy(events.item[part])
+        guard.record_pairs("t_item_id", users, rows)
+        for alert in guard.step():
+            if i >= start:
+                window = alert.details["window"] - start // 9_600
+                found.append((window, alert.details["row_id"], alert.details["score"]))
+    assert found == list(zip(scores.window, scores.row, scores.score)) and len(found) > 100
+
+
+def test_copied_state_equals_a_full_run(pair_streams):
+    events = pair_streams[0]
+    start = int(np.searchsorted(events.time, ATTACK_START)) // 400 * 400
+    state = NEW_ACCOUNTS.state(events, start)
+    end = start + 70_000
+    clean = NEW_ACCOUNTS.windows(events, start, end)
+    assert len(clean.row) and equal(clean, NEW_ACCOUNTS.windows(events, start, end, state))
+    # An attacked run must not leave its accounts in the state
+    planned = plan_attacks(events, [STRONG], np.random.default_rng(0))[0]
+    attacked, _ = planned.inject(events)
+    full = NEW_ACCOUNTS.windows(attacked, start, end)
+    assert not equal(full, clean)
+    for _ in range(2):
+        assert equal(full, NEW_ACCOUNTS.windows(attacked, start, end, state))
+    assert equal(clean, NEW_ACCOUNTS.windows(events, start, end, state))
+
+
+def test_pair_scores_in_the_table_match_a_plain_run(pair_streams):
+    events = pair_streams[0]
+    kept = replay_module._Table(
+        events, item_lookups, events.n_items, [NEW_ACCOUNTS], PAIRS_VIEW, 24
+    )
+    for prepared in (0, 7):
+        setting = replace(STRONG, share=0.3, prepared=prepared)  # 600 fakes move an exchange
+        planned = plan_attacks(events, [setting], np.random.default_rng(0))[0]
+        attacked, _ = planned.inject(events)
+        start, end = np.searchsorted(attacked.time, [45, 52])
+        period, [scores] = kept.attacked(attacked, 7, prepared=prepared > 0)
+        assert equal(scores, NEW_ACCOUNTS.windows(attacked, start // 400 * 400, end))
+        assert scores.n_lookups == period.n_lookups
+    tuning, start = np.searchsorted(events.time, [31, 45])
+    before = NEW_ACCOUNTS.windows(events, tuning // 400 * 400, start)
+    assert kept.thresholds[0][100] == choose_threshold(before, 100)
+
+
+def test_state_is_computed_once_unless_accounts_were_prepared(pair_streams, monkeypatch):
+    starts = []
+    real = NewAccountScorer.state
+
+    def counting(self, events, start):
+        starts.append(start)
+        return real(self, events, start)
+
+    monkeypatch.setattr(NewAccountScorer, "state", counting)
+    settings = [replace(STRONG, targets=1)]
+    table(pair_streams[:1] * 2, settings, PAIRS_VIEW, [NEW_ACCOUNTS])
+    # For each of the two streams: tuning, and one for all targets and the clean run
+    assert len(starts) == 4
+    starts.clear()
+    table(pair_streams[:1] * 2, [replace(settings[0], prepared=7)], PAIRS_VIEW, [NEW_ACCOUNTS])
+    assert len(starts) == 2 * (2 + 4)  # one more for each of four targets
+
+
+def test_new_account_scorer_finds_a_known_target(pair_table):
+    rows = [
+        row for row in pair_table
+        if row["detector"] == "new_accounts" and row["budget"] == 100
+        and row["setting"]["prepared"] == 0 and row["group"] in ("rare", "medium")
+    ]
+    assert [row["found"] for row in rows] == [[1] * 4] * 2
+    assert all(row["view"] == "all pairs of user and item" for row in rows)
+    assert all(row["age_pairs"] == 14 * 9_600 for row in rows)
+
+
+def test_long_prepared_accounts_are_missed(pair_table):
+    rows = [
+        row for row in pair_table
+        if row["detector"] == "new_accounts" and row["setting"]["prepared"] == 21
+        and row["budget"] in (10, 100) and row["group"] in ("rare", "medium")
+    ]
+    assert [row["found"] for row in rows] == [[0] * 4] * 4
+
+
+def test_both_kinds_are_scored_on_the_same_attacks(pair_table):
+    by_detector = {}
+    for row in pair_table:
+        shared = [row[k] for k in ("setting", "group", "budget", "targets", "measurable",
+                                   "real_positives", "fake_positives", "reported_share")]
+        by_detector.setdefault(row["detector"], []).append(shared)
+    assert by_detector["popularity"] == by_detector["surge"] == by_detector["new_accounts"]
+    assert all(row["age_pairs"] is None for row in pair_table if row["detector"] == "surge")
+    json.dumps(pair_table)
+
+
+def test_windows_of_both_kinds_must_have_the_same_length(pair_streams):
+    with pytest.raises(ValueError, match="new_accounts.*windows"):
+        table(pair_streams[:1], view=PAIRS_VIEW, scorers=[NewAccountScorer(4_800, 400)])
+
+
+def test_pair_scorer_refuses_what_it_cannot_line_up(pair_streams):
+    events = pair_streams[0]
+    with pytest.raises(ValueError, match="multiple of step"):
+        NewAccountScorer(window_pairs=1_000, step=300)
+    with pytest.raises(ValueError, match="multiple of 400"):
+        NEW_ACCOUNTS.windows(events, 200_100, 250_000)
+    # Only 13 windows have passed, so every user would still look new
+    with pytest.raises(ValueError, match="14 windows"):
+        NEW_ACCOUNTS.windows(events, 13 * 9_600, 250_000)
+    assert len(NEW_ACCOUNTS.windows(events, 14 * 9_600, 250_000).row)
+    short = NEW_ACCOUNTS.windows(events, 200_000, 209_000)
+    assert (len(short.row), short.n_lookups) == (0, 0)
+    with pytest.raises(ValueError, match="keep is 3"):
+        NewAccountScorer(9_600, 400, keep=3).windows(events, 200_000, 230_000)
+
+
+def test_user_table_refuses_a_detector_of_pairs(pair_streams):
+    with pytest.raises(ValueError, match="new_accounts.*items"):
+        user_table(pair_streams, [NEW_ACCOUNTS], [STRONG], PAIRS_VIEW, np.random.default_rng(0))

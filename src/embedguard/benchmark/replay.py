@@ -3,17 +3,22 @@
 A guard on a sharded model does not see every lookup. At each exchange it passes on only the
 most looked-up rows of each rank. Detectors are scored on what is left, which is the guard's
 view. Full counts are for comparison only.
+
+Detectors that read pairs of user and item get all of them, because the training loop hands them
+to the guard, which does not cut any.
 """
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 import torch
 
 from embedguard import sync
+from embedguard.pairs import AGE, WINDOW_PAIRS, NewAccounts
 
 from .attacks import Attack, inject
 from .scoring import (
@@ -24,6 +29,7 @@ from .streams import ATTACK_START, NEW_FOR, TUNING_START, Events, item_groups
 WINDOW = 24  # exchanges
 KEEP = 1_000  # rows per window
 TUNING_TARGETS = 5  # per group and stream
+PAIRS_VIEW = "all pairs of user and item"
 
 
 class RowScorer(Protocol):
@@ -74,6 +80,94 @@ class FirstSeen:
 
     def score(self, counts, n_window, history, n_history):
         return np.where(history == 0, counts, 0).astype(float)
+
+
+@runtime_checkable
+class PairScorer(Protocol):
+    """A detector that reads each positive event's user and item, for the item table.
+
+    Positions are those of events. Every event is two lookups of the item table, one for the
+    positive and one for the negative item.
+    """
+
+    name: str
+    window_pairs: int  # as long as the replay's windows, so that the budgets allow the same
+    age_pairs: int  # accounts first used this many pairs before an attack are not seen in it
+
+    def state(self, events: Events, start: int) -> object:
+        """What the detector knows from the events before `start`."""
+
+    def windows(
+        self, events: Events, start: int, end: int, state: object | None = None
+    ) -> Scores:
+        """Score the full windows from `start` up to `end`, with all earlier events known.
+
+        `state` saves reading those again. It must come from a stream with the same events
+        before `start`, and is not changed.
+        """
+
+
+class NewAccountScorer:
+    """The guard's new-account detector: items that unusually many new accounts look up.
+
+    It counts with the guard's own `NewAccounts`, in one process, `step` pairs at a time. A
+    window has to begin at `start`, so the first `start % window_pairs` pairs of the stream are
+    left out. This is a guard that was attached less than one window late.
+    """
+
+    name = "new_accounts"
+
+    def __init__(
+        self, window_pairs: int = WINDOW_PAIRS, step: int = 2_048, age: int = AGE,
+        keep: int = KEEP,
+    ):
+        if step < 1 or window_pairs % step:
+            raise ValueError(f"window_pairs must be a multiple of step, not {window_pairs}")
+        self.window_pairs, self.step, self.age, self.keep = window_pairs, step, age, keep
+
+    @property
+    def age_pairs(self) -> int:
+        return self.age * self.window_pairs
+
+    def state(self, events: Events, start: int) -> NewAccounts:
+        if start % self.step:
+            raise ValueError(f"start must be a multiple of {self.step}, not {start}")
+        counter = NewAccounts(self.window_pairs, self.age, keep=self.keep)
+        for _ in self._closed(counter, events, start % self.window_pairs, start):
+            pass
+        if not counter.warm:
+            raise ValueError(
+                f"{self.name} needs {self.age} windows of {self.window_pairs:,} pairs before "
+                f"the first one it scores, but only {start:,} pairs come before it"
+            )
+        return counter
+
+    def windows(
+        self, events: Events, start: int, end: int, state: NewAccounts | None = None
+    ) -> Scores:
+        # A state made here is not needed again, so only a given one is copied
+        counter = self.state(events, start) if state is None else copy.deepcopy(state)
+        n = max(end - start, 0) // self.window_pairs
+        closed = list(self._closed(counter, events, start, start + n * self.window_pairs))
+        scores = Scores(
+            np.repeat(np.arange(n), [len(window.rows) for window in closed]),
+            np.concatenate([np.empty(0, np.int64), *(window.rows.numpy() for window in closed)]),
+            np.concatenate([np.empty(0), *(window.scores.numpy() for window in closed)]),
+            n_lookups=2 * n * self.window_pairs,
+        )
+        _check_keep(scores, self.keep)
+        return scores
+
+    def _closed(self, counter: NewAccounts, events: Events, first: int, last: int):
+        """Feed the events between two positions. Yields each window that closes."""
+        for begin in range(first, last, self.step):
+            part = slice(begin, begin + self.step)
+            window = counter.add(*map(torch.from_numpy, (events.user[part], events.item[part])))
+            if window is not None:
+                yield window
+
+
+Scorer = RowScorer | PairScorer
 
 
 def item_lookups(events: Events) -> np.ndarray:
@@ -203,6 +297,8 @@ def _score(period: _Period, scorer: RowScorer, keep: int) -> Scores:
         score = np.asarray(score, dtype=float)
         if score.shape != counts.shape:
             raise ValueError(f"{scorer.name} gave {score.size} scores for {len(counts)} rows")
+        if (score < 0).any():  # here, because a row that is cut would go unnoticed
+            raise ValueError(f"{scorer.name} gave a negative score: 0 means not suspicious")
         kept = _highest(score, keep)
         windows.append(np.full(len(kept), i))
         rows.append(kept)
@@ -213,12 +309,18 @@ def _score(period: _Period, scorer: RowScorer, keep: int) -> Scores:
         np.concatenate([empty, *windows]), np.concatenate([empty, *rows]),
         np.concatenate([np.empty(0), *values]), period.n_lookups,
     )
-    if keep < allowance(scores, max(BUDGETS)):
-        raise ValueError(
-            f"keep is {keep}, but {max(BUDGETS)} flags per million lookups allow "
-            f"{allowance(scores, max(BUDGETS))} flags in this period"
-        )
+    _check_keep(scores, keep)
     return scores
+
+
+def _check_keep(scores: Scores, keep: int) -> None:
+    """Refuse to rank rows if some that the largest budget has room for may have been cut."""
+    allowed = allowance(scores, max(BUDGETS))
+    if keep < allowed:
+        raise ValueError(
+            f"keep is {keep}, but {max(BUDGETS)} flags per million lookups allow {allowed} flags "
+            "in this period"
+        )
 
 
 def _highest(score: np.ndarray, keep: int) -> np.ndarray:
@@ -311,7 +413,7 @@ class _Table:
 
     def __init__(
         self, events: Events, lookups_of: Callable[[Events], np.ndarray], n_rows: int,
-        scorers: Sequence[RowScorer], view: GuardView | None, window: int,
+        scorers: Sequence[Scorer], view: GuardView | None, window: int,
     ):
         self.events, self.lookups_of, self.scorers = events, lookups_of, scorers
         self.view, self.window = view, window
@@ -323,11 +425,16 @@ class _Table:
         clean = _count(lookups, tuning, end, view, window, before)
         self.thresholds = []
         for scorer in scorers:
-            scores = _score(clean, scorer, KEEP)
+            scores = self._scores(scorer, events, clean)
             self.thresholds.append({b: choose_threshold(scores, b) for b in BUDGETS})
         turn = tuning // _exchange_size(view) + 1
         self.history = before + reported(lookups[tuning : self.begin], view, turn, n_rows)
         self._clean: dict[int, list[Scores]] = {}
+        # What detectors of pairs know at the start of the attack
+        self._states = [
+            scorer.state(events, self.begin // 2) if isinstance(scorer, PairScorer) else None
+            for scorer in scorers
+        ]
 
     def attacked(
         self, events: Events, days: int, new_rows: int = 0, prepared: bool = False
@@ -343,7 +450,24 @@ class _Table:
             begin = _exchange_start(int(start), self.view)
             history = reported(lookups[:begin], self.view, n_rows=len(history))
         period = _count(lookups, begin, int(end), self.view, self.window, history)
-        return period, [_score(period, scorer, KEEP) for scorer in self.scorers]
+        states = [None] * len(self.scorers) if prepared else self._states
+        return period, [
+            self._scores(scorer, events, period, state)
+            for scorer, state in zip(self.scorers, states)
+        ]
+
+    def _scores(
+        self, scorer: Scorer, events: Events, period: _Period, state: object | None = None
+    ) -> Scores:
+        """Either kind of detector on the same windows."""
+        if not isinstance(scorer, PairScorer):
+            return _score(period, scorer, KEEP)
+        if 2 * scorer.window_pairs != period.size:
+            raise ValueError(
+                f"{scorer.name} has windows of {scorer.window_pairs:,} pairs, but the replay's "
+                f"have {period.size // 2:,}"
+            )
+        return scorer.windows(events, period.begin // 2, period.end // 2, state)
 
     def clean(self, days: int) -> list[Scores]:
         """Each detector's scores in the same period without an attack, computed once."""
@@ -353,7 +477,7 @@ class _Table:
 
 
 def recall_table(
-    streams: Iterable[Events], scorers: Sequence[RowScorer],
+    streams: Iterable[Events], scorers: Sequence[Scorer],
     attack_settings: Sequence[AttackSetting], view: GuardView | None,
     rng: np.random.Generator, window: int = WINDOW,
 ) -> list[dict]:
@@ -380,6 +504,9 @@ def recall_table(
       windows, on average, and `reported_share`, the part of them in this view
     - `targets`, `streams` and `found` list every target, for comparing detectors in pairs
 
+    `view` says what the detector reads. For one that reads pairs, that is all of them, whatever
+    the view. `age_pairs` is that of a `PairScorer`, and None for others.
+
     If the budget is too small for the stream, `measurable` is False and everything that
     depends on flags is None.
     """
@@ -392,7 +519,7 @@ def recall_table(
 
 
 def recall_runs(
-    events: Events, scorers: Sequence[RowScorer], attack_settings: Sequence[AttackSetting],
+    events: Events, scorers: Sequence[Scorer], attack_settings: Sequence[AttackSetting],
     view: GuardView | None, rng: np.random.Generator, window: int = WINDOW,
 ) -> dict[tuple, list[dict]]:
     """One stream's part of `recall_table`, which `recall_rows` puts together."""
@@ -429,7 +556,7 @@ def recall_runs(
 
 
 def recall_rows(
-    parts: Sequence[dict[tuple, list[dict]]], scorers: Sequence[RowScorer],
+    parts: Sequence[dict[tuple, list[dict]]], scorers: Sequence[Scorer],
     attack_settings: Sequence[AttackSetting], view: GuardView | None,
     interval_rng: np.random.Generator,
 ) -> list[dict]:
@@ -437,7 +564,9 @@ def recall_rows(
     results = _join(parts)
     return [
         {
-            "table": "item", "view": describe(view), "detector": scorers[i].name,
+            "table": "item", "detector": scorers[i].name,
+            "view": PAIRS_VIEW if isinstance(scorers[i], PairScorer) else describe(view),
+            "age_pairs": getattr(scorers[i], "age_pairs", None),
             "setting": asdict(attack_settings[setting]), "group": group, "budget": budget,
             **_summary(runs, interval_rng),
         }
@@ -472,6 +601,9 @@ def user_runs(
     view: GuardView | None, rng: np.random.Generator, window: int = WINDOW,
 ) -> dict[tuple, list[dict]]:
     """One stream's part of `user_table`, which `user_rows` puts together."""
+    for scorer in scorers:
+        if isinstance(scorer, PairScorer):
+            raise ValueError(f"{scorer.name} scores items, so it has no place in the user table")
     results: dict[tuple, list[dict]] = {}
     table = _Table(events, user_lookups, events.n_users, scorers, view, window)
     first = {}
