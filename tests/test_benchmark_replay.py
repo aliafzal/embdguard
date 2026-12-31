@@ -200,6 +200,16 @@ def test_impossible_scores_are_refused(value, message):
         replay(np.arange(10), Fixed({3: value}), 0, 10, GuardView(10, 5), window=1)
 
 
+def test_a_scorer_must_score_every_row():
+    class OnlyReported(Popularity):
+        def score(self, counts, *others):
+            return counts[counts > 0].astype(float)
+
+    lookups = np.array([0, 2, 2, 9])
+    with pytest.raises(ValueError, match="popularity.*3 scores for 10 rows"):
+        replay(lookups, OnlyReported(), 0, 4, GuardView(4, 5), window=1)
+
+
 # The baselines
 
 

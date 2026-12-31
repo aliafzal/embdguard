@@ -201,6 +201,8 @@ def _score(period: _Period, scorer: RowScorer, keep: int) -> Scores:
             counts.copy(), period.size, history.copy(), period.begin + i * period.size
         )
         score = np.asarray(score, dtype=float)
+        if score.shape != counts.shape:
+            raise ValueError(f"{scorer.name} gave {score.size} scores for {len(counts)} rows")
         kept = _highest(score, keep)
         windows.append(np.full(len(kept), i))
         rows.append(kept)
