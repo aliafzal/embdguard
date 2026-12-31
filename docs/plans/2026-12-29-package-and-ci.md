@@ -154,8 +154,8 @@ def test_duplicate_table_names_are_refused():
 
 **Files:** Modify `pyproject.toml`, `src/embedguard/examples/common.py`, `.github/workflows/test.yml`, tests that build models; Create `tests/test_torchrec_plain.py`
 
-- [ ] Add a `torchrec` CI job, Linux and Python 3.12, installing `torch==2.14.0`, `fbgemm-gpu==1.9.0` and `torchrec==1.9.2` from `https://download.pytorch.org/whl/cpu`. TorchRec's release notes name this set. A mismatch shows up as an error loading `fbgemm_gpu_py.so`.
-- [ ] Write the tests, which skip when TorchRec is missing:
+- [x] Add a `torchrec` CI job, Linux and Python 3.12, installing `torch==2.14.0`, `fbgemm-gpu==1.9.0` and `torchrec==1.9.2` from `https://download.pytorch.org/whl/cpu`. TorchRec's release notes name this set. A mismatch shows up as an error loading `fbgemm_gpu_py.so`.
+- [x] Write the tests, which skip when TorchRec is missing:
 
 ```python
 def test_examples_use_real_torchrec():
@@ -166,10 +166,10 @@ def test_guard_records_lookups_on_real_torchrec():
     assert guard.get_stats("t_item_id").get("n_accessed")[-1] == 3
 ```
 
-- [ ] When that job is green, delete the stand-ins from `examples/common.py`. Importing `embedguard.examples` without TorchRec raises `ImportError` with `TorchRec requires Linux on x86_64`. `import embedguard` still works everywhere.
-- [ ] PyPI's `fbgemm-gpu` 1.9.0 needs `libnvidia-ml.so.1`, which comes with the NVIDIA driver and not from pip. Without it, importing TorchRec raises `OSError`, not `ImportError` (see `docs/research/sharded-observation.md`). In `guard.py` and `examples/common.py`, turn an `OSError` into an `ImportError`, keeping the original as its cause. If the `OSError` or its cause names `libnvidia-ml.so.1`, say to install the NVIDIA driver, or the CPU builds from `https://download.pytorch.org/whl/cpu`. Otherwise say that the `torch` and `fbgemm-gpu` versions probably do not match, and name the supported set. Test both by replacing the import with one that raises each error. Say the same in the README's install section.
-- [ ] Add dependencies `torchrec>=1.9,<1.10`, `fbgemm-gpu>=1.9,<1.10` and `torch>=2.14,<2.15`, each with the marker `sys_platform == "linux" and platform_machine == "x86_64"`. Other platforms keep `torch>=2.0`. Set `requires-python = ">=3.10,<3.15"`.
-- [ ] Add a `pypi` CI job that installs the package from plain PyPI, with no extra index, and imports `torchrec`. GitHub's standard machines have no GPU, so if `libnvidia-ml.so.1` is missing, the job first builds a stand-in for it: a C file defining the `nvml*` functions that the installed `fbgemm_gpu` and `torch` libraries import, each returning 12 (library not found), compiled with `gcc -shared -fPIC -Wl,-soname,libnvidia-ml.so.1` and put on `LD_LIBRARY_PATH`. This checks that the versions match. It does not show that the package works on a GPU.
-- [ ] Tests that need example models skip without TorchRec. The `torchrec` job must fail if any of those tests are skipped, so a broken install cannot pass quietly.
-- [ ] Verify: all four jobs are green, and the `torchrec` job reports 0 skipped.
-- [ ] Commits: `Test against real TorchRec`, `Depend on TorchRec on Linux`, `Remove the TorchRec stand-ins`
+- [x] When that job is green, delete the stand-ins from `examples/common.py`. Importing `embedguard.examples` without TorchRec raises `ImportError` with `TorchRec requires Linux on x86_64`. `import embedguard` still works everywhere.
+- [x] PyPI's `fbgemm-gpu` 1.9.0 needs `libnvidia-ml.so.1`, which comes with the NVIDIA driver and not from pip. Without it, importing TorchRec raises `OSError`, not `ImportError` (see `docs/research/sharded-observation.md`). In `guard.py` and `examples/common.py`, turn an `OSError` into an `ImportError`, keeping the original as its cause. If the `OSError` or its cause names `libnvidia-ml.so.1`, say to install the NVIDIA driver, or the CPU builds from `https://download.pytorch.org/whl/cpu`. Otherwise say that the `torch` and `fbgemm-gpu` versions probably do not match, and name the supported set. Test both by replacing the import with one that raises each error. Say the same in the README's install section.
+- [x] Add dependencies `torchrec>=1.9,<1.10`, `fbgemm-gpu>=1.9,<1.10` and `torch>=2.14,<2.15`, each with the marker `sys_platform == "linux" and platform_machine == "x86_64"`. Other platforms keep `torch>=2.0`. Set `requires-python = ">=3.10,<3.15"`.
+- [x] Add a `pypi` CI job that installs the package from plain PyPI, with no extra index, and imports `torchrec`. GitHub's standard machines have no GPU, so if `libnvidia-ml.so.1` is missing, the job first builds a stand-in for it: a C file defining the `nvml*` functions that the installed `fbgemm_gpu` and `torch` libraries import, each returning 12 (library not found), compiled with `gcc -shared -fPIC -Wl,-soname,libnvidia-ml.so.1` and put on `LD_LIBRARY_PATH`. This checks that the versions match. It does not show that the package works on a GPU.
+- [x] Tests that need example models skip without TorchRec. The `torchrec` job must fail if any of those tests are skipped, so a broken install cannot pass quietly.
+- [x] Verify: all four jobs are green, and the `torchrec` job reports 0 skipped.
+- [x] Commits: `Test against real TorchRec`, `Depend on TorchRec on Linux`, `Remove the TorchRec stand-ins`

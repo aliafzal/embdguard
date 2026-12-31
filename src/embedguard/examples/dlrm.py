@@ -35,10 +35,7 @@ class DLRM(nn.Module):
             device = torch.device("cpu")
 
         self.ebc = ebc
-        configs = ebc.embedding_bag_configs
-        if callable(configs):
-            configs = configs()
-        embedding_dim = configs[0].embedding_dim
+        embedding_dim = ebc.embedding_bag_configs()[0].embedding_dim
 
         # Top MLP: input is [user_emb, item_emb, interaction] = 3 * embedding_dim
         top_layers = []

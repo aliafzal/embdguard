@@ -3,6 +3,7 @@ from collections import Counter
 
 import torch.nn as nn
 
+from embedguard._torchrec import torchrec_import_error
 from embedguard.errors import UnobservableTableError
 from embedguard.hooks import EBCHooks
 from embedguard.stats import StatAccumulator
@@ -15,6 +16,8 @@ def _find_ebcs(model: nn.Module) -> dict:
         from torchrec.modules.embedding_modules import EmbeddingBagCollection
     except ImportError:
         EmbeddingBagCollection = None
+    except OSError as error:
+        raise torchrec_import_error(error) from error
 
     ebcs = {}
     for name, module in model.named_modules():

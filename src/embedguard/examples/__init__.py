@@ -1,5 +1,5 @@
 """
-embedguard.examples — Re-exports all public model names.
+embedguard.examples — Sample TorchRec models. Importing them needs TorchRec.
 
 Usage:
     from embedguard.examples import TwoTower, DLRM, build_ebc, make_kjt
@@ -8,7 +8,6 @@ from .common import (
     EmbeddingBagConfig,
     EmbeddingBagCollection,
     KeyedJaggedTensor,
-    _TORCHREC_AVAILABLE,
     build_ebc,
     make_kjt,
     _build_mlp,

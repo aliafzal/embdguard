@@ -9,13 +9,14 @@ from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
 from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
 from embedguard.detectors.temporal_access import TemporalAccessDetector
 
+from tests.helpers import examples
+
 
 def _mock_model(n_users=50, n_items=100, emb_dim=16):
     """Create a mock model with accessible embedding weights."""
-    from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask
-    ebc = build_ebc(n_users, n_items, emb_dim, device=torch.device("cpu"))
-    tt = TwoTower(ebc, layer_sizes=[32, 16], device=torch.device("cpu"))
-    return TwoTowerTrainTask(tt)
+    ebc = examples().build_ebc(n_users, n_items, emb_dim, device=torch.device("cpu"))
+    tt = examples().TwoTower(ebc, layer_sizes=[32, 16], device=torch.device("cpu"))
+    return examples().TwoTowerTrainTask(tt)
 
 
 class TestEmbeddingDriftDetector:

@@ -4,10 +4,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.helpers import examples
+
 README = Path(__file__).resolve().parents[1] / "README.md"
 
 
 def test_first_readme_example_runs(tmp_path):
+    examples()
     block = re.search(r"^```python\n(.*?)^```", README.read_text(encoding="utf-8"), re.M | re.S)
     assert block, "README.md has no Python example"
 

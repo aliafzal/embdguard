@@ -5,8 +5,16 @@ description = "Embedding-level poisoning detection for TorchRec recommender mode
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
-dependencies = ["torch>=2.0", "numpy>=1.20"]
+requires-python = ">=3.10,<3.15"
+# TorchRec 1.9 is released for fbgemm-gpu 1.9 and PyTorch 2.14 but does not pin them.
+# Raise all three together. PyPI has fbgemm-gpu for Linux x86_64 only.
+dependencies = [
+    "numpy>=1.20",
+    "torch>=2.14,<2.15; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "fbgemm-gpu>=1.9,<1.10; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torchrec>=1.9,<1.10; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "torch>=2.0; sys_platform != 'linux' or platform_machine != 'x86_64'",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pandas>=1.5", "requests", "scikit-learn", "tqdm"]

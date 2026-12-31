@@ -31,10 +31,7 @@ class TwoTower(nn.Module):
             device = torch.device("cpu")
 
         self.ebc = ebc
-        configs = ebc.embedding_bag_configs
-        if callable(configs):
-            configs = configs()
-        embedding_dim = configs[0].embedding_dim
+        embedding_dim = ebc.embedding_bag_configs()[0].embedding_dim
         self.user_proj = _build_mlp(embedding_dim, layer_sizes).to(device)
         self.item_proj = _build_mlp(embedding_dim, layer_sizes).to(device)
 

@@ -1,10 +1,11 @@
 """Tests for the evaluation framework."""
-import pytest
 from embedguard.evaluation.harness import EvalRun, EvalResult, DataConfig, AttackConfig
 from embedguard.evaluation.sensitivity import sweep, format_sweep_results
 from embedguard.evaluation.compare import compare, format_comparison
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
+
+from tests.helpers import examples
 
 
 class TestEvalResult:
@@ -31,6 +32,7 @@ class TestEvalResult:
 class TestEvalRun:
     def test_basic_run(self):
         """EvalRun completes without errors and detects the attack."""
+        examples()
         det = AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10)
         run = EvalRun(
             detectors=[det],
@@ -45,6 +47,7 @@ class TestEvalRun:
 
     def test_no_false_positives_on_short_clean(self):
         """With min_steps=20, no alerts during 10 clean steps."""
+        examples()
         det = GradientAnomalyDetector(threshold_z=3.0, min_steps=20)
         run = EvalRun(
             detectors=[det],
@@ -56,6 +59,7 @@ class TestEvalRun:
 
     def test_deterministic_with_seed(self):
         """Same seed produces same results."""
+        examples()
         det1 = AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10)
         det2 = AccessFrequencyDetector(concentration_threshold=5.0, min_steps=10)
         run1 = EvalRun(detectors=[det1], seed=123,
@@ -72,6 +76,7 @@ class TestEvalRun:
 
 class TestSweep:
     def test_sweep_runs(self):
+        examples()
         results = sweep(
             AccessFrequencyDetector,
             param_grid={"concentration_threshold": [3.0, 5.0], "min_steps": [10]},
@@ -94,6 +99,7 @@ class TestSweep:
 
 class TestCompare:
     def test_compare_runs(self):
+        examples()
         configs = [
             {"name": "access_freq", "detectors": [AccessFrequencyDetector(min_steps=10)]},
             {"name": "grad_anomaly", "detectors": [GradientAnomalyDetector(min_steps=10)]},

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 import torch
 import numpy as np
 
-from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_kjt, make_optimizer
 from embedguard.guard import EmbedGuard
 
 
@@ -97,6 +96,9 @@ class EvalRun:
         self._seed = seed
 
     def execute(self) -> EvalResult:
+        # Imported here so the metrics above work without TorchRec
+        from embedguard.examples import build_ebc, TwoTower, TwoTowerTrainTask, make_optimizer
+
         torch.manual_seed(self._seed)
         np.random.seed(self._seed)
         device = torch.device("cpu")
@@ -129,17 +131,21 @@ class EvalRun:
         guard.detach()
         return result
 
+    def _train_step(self, model, optimizer, users, items, labels):
+        from embedguard.examples import make_kjt
+
+        loss, _ = model(make_kjt(users, items), labels)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
     def _train_step_clean(self, model, optimizer, guard, step, result):
         bs = self._data.batch_size
         users = torch.randint(0, self._data.n_users, (bs,))
         items = torch.randint(0, self._data.n_items, (bs,))
         labels = torch.cat([torch.ones(bs // 2), torch.zeros(bs // 2)])
 
-        kjt = make_kjt(users, items)
-        loss, _ = model(kjt, labels)
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
+        self._train_step(model, optimizer, users, items, labels)
 
         alerts = guard.step()
         for a in alerts:
@@ -156,11 +162,7 @@ class EvalRun:
         ])
         labels = torch.ones(bs)
 
-        kjt = make_kjt(users, items)
-        loss, _ = model(kjt, labels)
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
+        self._train_step(model, optimizer, users, items, labels)
 
         alerts = guard.step()
         for a in alerts:
