@@ -49,5 +49,5 @@ The design's Yambda figures, fake-user shares and filler counts were not checked
 - How attack success depends on the model. Only two were tried.
 - Whether the synthetic result at 10 flags per million carries over to Yambda. If it does, no detector may pass, and the design already says what the release does then.
 - How wide the intervals are with 20 streams, and whether 20 are enough. The default run will show it.
-- Whether replay gives exactly the rows a guard passes on. Task 5 of the plan tests this.
+- Whether replay gives exactly the rows a guard passes on with more than one rank. With one rank it does: `test_guard_reports_what_replay_scores`.
 - Time per step on a GPU.
