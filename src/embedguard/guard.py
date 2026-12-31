@@ -1,4 +1,5 @@
 """EmbedGuard orchestrator — the main entry point for embedding instrumentation."""
+import warnings
 from collections import Counter
 
 import torch
@@ -13,7 +14,7 @@ from embedguard.observe import (
     LookupRecord, PlainObserver, ShardedObserver, TableObserver, process_group_of
 )
 from embedguard.stats import StatAccumulator
-from embedguard.sync import combine, exchange_device
+from embedguard.sync import TableTotals, combine, exchange_device
 from embedguard.log import JSONLLogger
 
 # Statistics that are lists with one entry per row, not one number per step
@@ -223,9 +224,14 @@ class EmbedGuard:
     On a sharded model, create the guard on every rank, with the same arguments. Every
     ``check_interval``-th step, the ranks combine their lookups since the last check, and all
     of them get the same alerts. Each rank sends the ``top_k`` rows of each table that it saw
-    most often. A row outside the top rows of every rank is not reported, although
-    ``n_lookups`` includes it. Statistics are kept per check instead of per step. Only global
-    rank 0 writes to ``log_path``.
+    most often, and rows that tie for the last places take turns from check to check. A row
+    outside the top rows of every rank is not reported at that check, although ``n_lookups``
+    includes it. The statistic ``missed_at_most`` says how many lookups such a row can have
+    had, and is 0 if no row was left out. The first time a table loses rows, global rank 0
+    warns. Raise ``top_k`` to leave out fewer.
+
+    Statistics are kept per check instead of per step. Only global rank 0 writes to
+    ``log_path``.
     """
 
     def __init__(
@@ -272,6 +278,7 @@ class EmbedGuard:
             self._group = process_group_of(model, self._observers)
             self._records: list[LookupRecord] = []  # since the last exchange
             self._error: str | None = None  # why this rank can no longer record lookups
+            self._warned: set[str] = set()  # tables whose left-out rows were reported
         writes_log = log_path and (not self._sharded or dist.get_rank() == 0)
         self._logger = JSONLLogger(log_path) if writes_log else None
 
@@ -410,7 +417,10 @@ class EmbedGuard:
             self._error = self._error or str(error) or repr(error)
         self._records = []
         device = exchange_device(self._group)
-        totals = combine(rows, self._error, self._top_k, self._group, device)
+        totals = combine(
+            rows, self._error, self._top_k, self._group, device, turn=self._step_count
+        )
+        self._warn_about_missed_rows(totals)
         stats = {}
         for table, total in totals.items():
             stats[table] = {}
@@ -418,10 +428,29 @@ class EmbedGuard:
                 by_row = total.rows.argsort()
                 stats[table] = {
                     "n_lookups": total.n_lookups,
+                    "missed_at_most": total.missed_at_most,
                     "accessed_ids": total.rows[by_row].tolist(),
                     "row_counts": total.counts[by_row].tolist(),
                 }
         return stats
+
+    def _warn_about_missed_rows(self, totals: dict[str, TableTotals]) -> None:
+        """Warn once per table that detectors do not see all of its rows."""
+        missed = {
+            table: total.missed_at_most
+            for table, total in totals.items()
+            if total.missed_at_most and table not in self._warned
+        }
+        self._warned.update(missed)
+        if missed and dist.get_rank() == 0:
+            tables = ", ".join(f"{table} (up to {n} lookups)" for table, n in missed.items())
+            warnings.warn(
+                f"More rows were looked up than top_k={self._top_k} lets each rank report, so "
+                f"detectors did not see all rows of: {tables}. No alert does not mean that the "
+                "rows left out are normal. Raise top_k to see more rows. The statistic "
+                "missed_at_most keeps track of this at every check.",
+                stacklevel=4,
+            )
 
     def run_detector(self, detector) -> list:
         """Run a specific detector immediately (outside normal schedule).

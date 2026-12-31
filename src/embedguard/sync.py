@@ -23,10 +23,12 @@ class _LocalCounts:
     top: torch.Tensor  # positions of the most looked-up rows in `rows`
 
     @classmethod
-    def of(cls, rows: torch.Tensor, top_k: int) -> "_LocalCounts":
+    def of(cls, rows: torch.Tensor, top_k: int, turn: int) -> "_LocalCounts":
         distinct, counts = rows.long().unique(return_counts=True)
-        # A stable sort keeps equal counts in the order of the row numbers
-        return cls(distinct, counts, counts.argsort(descending=True, stable=True)[:top_k])
+        # Often more than top_k rows tie. A stable sort keeps equal counts in this order.
+        order = _mix(distinct, turn).argsort()
+        order = order[counts[order].argsort(descending=True, stable=True)]
+        return cls(distinct, counts, order[:top_k])
 
     @property
     def missed_at_most(self) -> int:
@@ -42,6 +44,20 @@ class _LocalCounts:
         return result
 
 
+def _mix(rows: torch.Tensor, turn: int) -> torch.Tensor:
+    """Give each row a number that looks random, changes with `turn`, and is never shared.
+
+    It depends on nothing else, so all ranks put the same rows first. These are the steps of
+    the SplitMix64 generator, on signed numbers that wrap around.
+    """
+    mixed = rows + turn * 0x9E3779B9
+    for shift, factor in ((30, -0x40A7B892E31B1A47), (27, -0x6B2FB644ECCEEE15), (31, 1)):
+        # The mask clears the copies of the sign bit that >> puts in front. With them, two
+        # rows could get the same number.
+        mixed = (mixed ^ ((mixed >> shift) & (2 ** (64 - shift) - 1))) * factor
+    return mixed
+
+
 def exchange_device(group: ProcessGroup) -> torch.device:
     """Return a device whose tensors the group can exchange: the CPU if possible."""
     # For example "cpu:gloo,cuda:gloo" or "cuda:nccl"
@@ -55,12 +71,16 @@ def combine(
     top_k: int,
     group: ProcessGroup,
     device: torch.device,
+    turn: int = 0,
 ) -> dict[str, TableTotals]:
     """Sum the row counts of all ranks in `group`, for the most looked-up rows of each table.
 
     `local` maps every watched table to the rows this rank looked up, duplicates kept. Every
-    rank must call this with the same tables, in the same order, and the same `top_k`. All
-    of them get the same result.
+    rank must call this with the same tables, in the same order, and the same `top_k` and
+    `turn`. All of them get the same result.
+
+    When more rows tie than fit in `top_k`, `turn` decides which of them a rank sends. Pass
+    another number each time, or the same rows would be left out every time.
 
     `error` says what went wrong on this rank, if anything did. If any rank has an error,
     every rank raises RuntimeError, so none is left waiting for the others.
@@ -73,7 +93,7 @@ def combine(
     if error is None:
         try:
             for i, rows in enumerate(local.values()):
-                table = _LocalCounts.of(rows, top_k)
+                table = _LocalCounts.of(rows, top_k, turn)
                 top[i, 0, :len(table.top)] = table.rows[table.top].cpu()
                 top[i, 1, :len(table.top)] = table.counts[table.top].cpu()
                 counted.append(table)

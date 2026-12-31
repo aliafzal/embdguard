@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import tempfile
+import warnings
 from collections import Counter
 
 import torch
@@ -15,7 +16,7 @@ import torch.nn as nn
 
 from embedguard import Alert, BaseDetector, EmbedGuard
 from embedguard.observe import ShardedObserver, process_group_of
-from embedguard.sync import combine, exchange_device
+from embedguard.sync import _mix, combine, exchange_device
 
 from tests.helpers import examples
 from tests.sharded import build_sharded, expect, expect_error, look_up, over_ranks, run_ranks
@@ -156,7 +157,7 @@ def check_all_ranks_return_the_same_alerts(rank):
         expect(list(stats.get("row_counts")[-1]), [3, 3, 2, 6, 2], "row counts")
         expect(stats.get("n_lookups").tolist(), [16], "n_lookups")
         assert "n_accessed" not in stats.stat_names, "distinct rows cannot be summed over ranks"
-        expect(list(guard.summary()["t_a"]["stats"]), ["n_lookups"], "summary")
+        expect(list(guard.summary()["t_a"]["stats"]), ["n_lookups", "missed_at_most"], "summary")
 
         # A check without lookups, and then lookups that are counted once
         guard.step()
@@ -253,8 +254,84 @@ def check_one_rank_writes_the_log(rank):
         for table in ("t_a", "t_b")
     ]
     expect(written, expected, "log lines")
-    expect(lines[0]["data"], {"n_lookups": 12}, "logged statistics")
+    expect(lines[0]["data"], {"n_lookups": 12, "missed_at_most": 0}, "logged statistics")
 
 
 def test_one_rank_writes_the_log():
     run_ranks(check_one_rank_writes_the_log, 2, 2)
+
+
+def check_tied_rows_take_turns(rank):
+    # Both ranks see the same 60 rows once, and send 6 of them
+    rows = torch.arange(60)
+    turns = [
+        combine({"t_a": rows}, None, 6, dist.group.WORLD, CPU, turn)["t_a"] for turn in range(100)
+    ]
+    seen_rows = Counter(row for totals in turns for row in totals.rows.tolist())
+    expect(sorted(seen_rows), rows.tolist(), "rows that were seen at least once")
+    for part in (range(30), range(30, 60)):  # half of the 600 places each
+        share = sum(seen_rows[row] for row in part)
+        assert 240 <= share <= 360, f"rows {part} got {share} of 600 places"
+    for totals in turns:
+        # The ranks choose the same rows, so the counts of tied rows add up
+        expect(totals.counts.tolist(), [2] * 6, "counts")
+        expect(totals.rows.tolist(), sorted(totals.rows.tolist()), "order of the result")
+        expect(totals.missed_at_most, 2, "missed_at_most")
+    # A higher count always goes first
+    more = torch.cat([rows, torch.tensor([59])])
+    for turn in range(20):
+        totals = combine({"t_a": more}, None, 6, dist.group.WORLD, CPU, turn)["t_a"]
+        expect(int(totals.rows[0]), 59, "the most looked-up row")
+
+
+def test_tied_rows_take_turns():
+    run_ranks(check_tied_rows_take_turns, 2, 2)
+
+
+def check_guard_tells_when_rows_are_left_out(rank):
+    paths = [tempfile.mkdtemp() if rank == 0 else None]
+    dist.broadcast_object_list(paths)
+    path = os.path.join(paths[0], "log.jsonl")
+    model = build_sharded("data_parallel")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with EmbedGuard(model, top_k=3, log_path=path) as guard:
+            named = set()
+            for step in range(30):
+                # In t_b, three rows fit
+                look_up(model, f0=[3, 4, 5, 6, 7], f1=[0, 1, 2]).backward()
+                guard.step()
+                named.update(guard.get_stats("t_a").get("accessed_ids")[-1])
+            missed = guard.get_stats("t_a").get("missed_at_most")
+            assert (missed > 0).all(), f"t_a left rows out, but missed_at_most is {missed}"
+            expect(set(guard.get_stats("t_b").get("missed_at_most")), {0}, "t_b")
+            expect(named, set(range(8)), "rows of t_a seen over all checks")
+    # One warning in all, and it names only the table that lost rows
+    messages = [str(w.message) for w in caught if "top_k" in str(w.message)]
+    expect(len(messages), 1 if rank == 0 else 0, "warnings")
+    if rank == 0:
+        assert "t_a" in messages[0] and "t_b" not in messages[0], messages[0]
+    dist.barrier()
+    with open(path) as file:
+        logged = {}
+        for line in map(json.loads, file):
+            logged.setdefault(line["table"], set()).add(line["data"]["missed_at_most"] > 0)
+    expect(logged, {"t_a": {True}, "t_b": {False}}, "logged missed_at_most above 0")
+
+
+def test_the_guard_tells_when_rows_are_left_out():
+    run_ranks(check_guard_tells_when_rows_are_left_out, 2, 2)
+
+
+def test_mix_follows_splitmix64():
+    # The generator's published steps, on unsigned numbers of 64 bits
+    def expected(row, turn):
+        x = (row + turn * 0x9E3779B9) % 2**64
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9 % 2**64
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EB % 2**64
+        return x ^ (x >> 31)
+
+    rows = [0, 1, 2, 999, 2**40, *range(5000, 5100)]
+    for turn in (0, 1, 1_000_000):
+        mixed = [number % 2**64 for number in _mix(torch.tensor(rows), turn).tolist()]
+        assert mixed == [expected(row, turn) for row in rows]
