@@ -18,7 +18,7 @@ from embedguard.guard import EmbedGuard
 from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDetector
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
-from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.experimental.detectors.temporal_access import TemporalAccessDetector
 from embedguard.experimental.defenses.row_freeze import RowFreezeDefense
 
 device = torch.device("cpu")

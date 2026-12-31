@@ -167,16 +167,16 @@ class NewAccountDetector(BaseDetector):
                  calibration: int = 14, **counting): ...
 ```
 
-- [ ] `record_pairs` is called before `guard.step()`, with the positives of the batch whose update has just finished, one user per row. It keeps a copy and never raises on a sharded model; the next check raises instead. It refuses what `NewAccounts.add` refuses, and rows at or above the table's `num_embeddings`. (A sharded collection has no `embedding_bag_configs()` in torchrec 1.9.2, but holds the configurations in `_table_name_to_config`.) With a pipeline that looks ahead, the loop must pass the finished batch, not the one just loaded. The docstring says so.
-- [ ] `needs` may now hold "pairs", which a sharded model offers too. Update `BaseDetector` and `_check_needs`. `add_detector` refuses a `table` that is not watched.
-- [ ] Every rank calls `record_pairs` at least once before every `step()`, for each table that a detector needs pairs of. A rank without positives in a batch passes empty tensors. `step()` notes on each rank whether the call was made, also on the steps between two checks. If one was missing, on any rank and at any step since the last check, the next check raises `RuntimeError` on every rank and names the table and `record_pairs`. The missing call is passed on as the `error` of `NewAccounts.add`, so no rank is left waiting. The docstring warns not to put the call under `if rank == 0`.
-- [ ] Alerts carry the step at which the window closed, `row_id`, the score, and the numbers of users and new accounts. The message states these numbers and no probability. One alert per row and window.
-- [ ] A given `threshold` starts after `age` windows. Without one, the threshold comes from the next `calibration` windows, by `choose_threshold` with `budget`. Its allowance counts two lookups per pair, as in the benchmark; say so. An attack during calibration raises the threshold: the docstring warns of it. If the threshold is 0, only rows above 0 are flagged. The allowance uses `window_pairs`, not the pairs a window holds beyond it, so that it is known in advance. Import `scoring` inside the function, so that detectors do not load the benchmark.
-- [ ] Without a given threshold, creating the detector raises `ValueError` if that allowance is below 1, because no threshold could then be chosen, or above `keep`, because missing entries could then be rows that were cut instead of zeros. The message gives the smallest `calibration` that works, or the `keep` needed.
-- [ ] Until then `check` returns no alert, and `detector.state` is "warming up", "calibrating" or "watching". Warn once, on global rank 0, that nothing is detected yet and for how many pairs. The same warning says how many pairs the age covers, `age * window_pairs`, and that accounts used for longer than that before an attack are not seen.
-- [ ] The docstring says that `window_pairs` should be about a day of the user's own positives, over all ranks. With the default, 14 windows are 1.4 days at 500,000 positives a day, and an attacker need only prepare that far ahead.
-- [ ] `TemporalAccessDetector` moves to `embedguard.experimental`, because the design found that it does not work and its successor is not built. README and docstrings follow.
-- [ ] Write the failing tests:
+- [x] `record_pairs` is called before `guard.step()`, with the positives of the batch whose update has just finished, one user per row. It keeps a copy and never raises on a sharded model; the next check raises instead. It refuses what `NewAccounts.add` refuses, and rows at or above the table's `num_embeddings`. (A sharded collection has no `embedding_bag_configs()` in torchrec 1.9.2, but holds the configurations in `_table_name_to_config`.) With a pipeline that looks ahead, the loop must pass the finished batch, not the one just loaded. The docstring says so.
+- [x] `needs` may now hold "pairs", which a sharded model offers too. Update `BaseDetector` and `_check_needs`. `add_detector` refuses a `table` that is not watched.
+- [x] Every rank calls `record_pairs` at least once before every `step()`, for each table that a detector needs pairs of. A rank without positives in a batch passes empty tensors. `step()` notes on each rank whether the call was made, also on the steps between two checks. If one was missing, on any rank and at any step since the last check, the next check raises `RuntimeError` on every rank and names the table and `record_pairs`. The missing call is passed on as the `error` of `NewAccounts.add`, so no rank is left waiting. The docstring warns not to put the call under `if rank == 0`.
+- [x] Alerts carry the step at which the window closed, `row_id`, the score, and the numbers of users and new accounts. The message states these numbers and no probability. One alert per row and window.
+- [x] A given `threshold` starts after `age` windows. Without one, the threshold comes from the next `calibration` windows, by `choose_threshold` with `budget`. Its allowance counts two lookups per pair, as in the benchmark; say so. An attack during calibration raises the threshold: the docstring warns of it. If the threshold is 0, only rows above 0 are flagged. The allowance uses `window_pairs`, not the pairs a window holds beyond it, so that it is known in advance. Import `scoring` inside the function, so that detectors do not load the benchmark.
+- [x] Without a given threshold, creating the detector raises `ValueError` if that allowance is below 1, because no threshold could then be chosen, or above `keep`, because missing entries could then be rows that were cut instead of zeros. The message gives the smallest `calibration` that works, or the `keep` needed.
+- [x] Until then `check` returns no alert, and `detector.state` is "warming up", "calibrating" or "watching". Warn once, on global rank 0, that nothing is detected yet and for how many pairs. The same warning says how many pairs the age covers, `age * window_pairs`, and that accounts used for longer than that before an attack are not seen.
+- [x] The docstring says that `window_pairs` should be about a day of the user's own positives, over all ranks. With the default, 14 windows are 1.4 days at 500,000 positives a day, and an attacker need only prepare that far ahead.
+- [x] `TemporalAccessDetector` moves to `embedguard.experimental`, because the design found that it does not work and its successor is not built. README and docstrings follow.
+- [x] Write the failing tests:
 
 ```python
 def test_target_of_new_accounts_is_named(): ...      # plain model, small windows
@@ -196,8 +196,8 @@ def test_bad_pairs_on_one_rank_raise_on_all(): ...
 def test_batch_memory_can_be_reused(): ...
 ```
 
-- [ ] Verify: `examples/sharded.py` calls `record_pairs` and still runs under `torchrun`.
-- [ ] Commits: `Hand the guard its user and item pairs`, `Detect items reached by many new accounts`, `Move the temporal detector to experimental`
+- [x] Verify: `examples/sharded.py` calls `record_pairs` and still runs under `torchrun`.
+- [x] Commits: `Hand the guard its user and item pairs`, `Detect items reached by many new accounts`, `Move the temporal detector to experimental`
 
 ### Task 4: Measure it
 

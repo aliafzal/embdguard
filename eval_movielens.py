@@ -18,7 +18,7 @@ from embedguard.experimental.detectors.gradient_anomaly import GradientAnomalyDe
 from embedguard.detectors.access_frequency import AccessFrequencyDetector
 from embedguard.detectors.embedding_drift import EmbeddingDriftDetector
 from embedguard.experimental.detectors.gradient_distribution import GradientDistributionDetector
-from embedguard.detectors.temporal_access import TemporalAccessDetector
+from embedguard.experimental.detectors.temporal_access import TemporalAccessDetector
 
 # The DLAttack replication's modules import each other as `src.*`
 sys.path.insert(0, DLATTACK_DIR)

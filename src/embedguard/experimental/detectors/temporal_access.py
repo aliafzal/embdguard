@@ -3,6 +3,9 @@
 Analyzes temporal patterns in accessed row IDs across consecutive steps.
 Normal training has low step-to-step overlap; poisoning produces high Jaccard
 similarity (same target item appears every batch) and bursty repetition.
+
+It does not work on real traffic. The guard gives it each step's rows sorted and without
+duplicates, so its "top K" are the lowest row numbers, not the most looked-up rows.
 """
 import collections
 
