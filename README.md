@@ -97,7 +97,7 @@ What to know:
 What is refused with an error, besides the cases above:
 
 - Virtual tables.
-- Detectors that need weights or gradients: `EmbeddingDriftDetector` and all the experimental ones except `TemporalAccessDetector`.
+- Detectors that need weights or gradients: all the experimental ones except `TemporalAccessDetector`.
 - All experimental defenses.
 
 Sharded support is tested on CPU only, with two and four processes. It has not been tested on GPUs.
@@ -109,7 +109,6 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 | Detector | Signal | What it catches |
 |----------|--------|-----------------|
 | `AccessFrequencyDetector` | Max/mean access count ratio | One item accessed disproportionately often |
-| `EmbeddingDriftDetector` | Per-row L2 drift from reference | Slow-and-steady weight shifts on target items |
 | `NewAccountDetector` | New accounts among an item's users, against their share over all items | Items pushed by accounts created for that purpose |
 
 ### New accounts
@@ -144,6 +143,7 @@ NewAccountDetector("t_item_id", window_pairs=500_000)
 
 | Detector | Signal | What it looks for |
 |----------|--------|-------------------|
+| `EmbeddingDriftDetector` | Per-row L2 drift from reference | Slow-and-steady weight shifts on target items |
 | `GradientAnomalyDetector` | Z-score of gradient norm | Sudden gradient spikes from poisoned batches |
 | `GradientDistributionDetector` | Gradient kurtosis + concentration | Gradient energy concentrated in few rows |
 | `TIADetector` | User profile similarity to target | Fake users with anomalous interaction profiles |
@@ -203,10 +203,10 @@ src/embedguard/
   detectors/
     __init__.py            BaseDetector ABC
     access_frequency.py    Access concentration detection
-    embedding_drift.py     Weight drift from reference snapshot
     new_accounts.py        Items that many new accounts look up
   experimental/            Not validated, may change or be removed
     detectors/
+      embedding_drift.py        Weight drift from reference snapshot
       gradient_anomaly.py       Z-score gradient spike detection
       gradient_distribution.py  Gradient shape analysis (kurtosis + concentration)
       temporal_access.py        Temporal access patterns (Jaccard + burst)

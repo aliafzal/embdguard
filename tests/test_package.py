@@ -38,7 +38,10 @@ def test_log_path_creates_missing_folder(tmp_path):
 def test_unvalidated_parts_live_in_experimental():
     import importlib.util
 
-    for name in ("gradient_anomaly", "gradient_distribution", "temporal_access", "tia"):
+    detectors = (
+        "embedding_drift", "gradient_anomaly", "gradient_distribution", "temporal_access", "tia"
+    )
+    for name in detectors:
         assert importlib.util.find_spec(f"embedguard.experimental.detectors.{name}")
         assert not importlib.util.find_spec(f"embedguard.detectors.{name}")
     for name in ("gradient_clip", "row_freeze", "interaction_filter"):
