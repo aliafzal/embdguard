@@ -21,7 +21,7 @@
 ## Not in this plan
 
 - `read_rows` for drift, bounded-memory counting and the batch view: step 5, with the detectors that use them.
-- Overhead figures and GPU tests: steps 4 and 6.
+- Overhead figures and GPU tests: step 6.
 
 ## Review focus
 
