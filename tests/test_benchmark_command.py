@@ -273,12 +273,17 @@ def test_limits_come_from_the_right_rows():
         if row["found"] and row["detector"] == "new":
             # Popular and new targets must not lift it
             row["found"] = [int(row["group"] in ("popular", "new"))] * 100
+    # Another number of campaigns, with a result of its own
+    made["campaigns"] += [
+        {"campaigns": 40, **row} for row in item_rows(ONE_EACH, {"surge": 0.0, "new": 0.8})
+    ]
     rows = {
         (r["setting"]["prepared"], r["campaigns"], r["budget"]): r
         for r in limits(made, np.random.default_rng(0)) if r["detector"] == "new"
     }
-    assert set(rows) == {(p, n, b) for p, n in ((0, 0), (21, 0), (0, 200)) for b in BUDGETS}
-    assert [rows[p, n, 10]["recall"] for p, n in ((0, 0), (21, 0), (0, 200))] == [0.6, 0, 0]
+    recalls = {(0, 0): 0.6, (21, 0): 0, (0, 200): 0, (0, 40): 0.8}
+    assert set(rows) == {(*case, budget) for case in recalls for budget in BUDGETS}
+    assert {case: rows[*case, 10]["recall"] for case in recalls} == recalls
     assert rows[0, 0, 10]["targets"] == 200 and rows[0, 0, 1]["recall"] is None
     assert rows[0, 200, 10]["attack"] is None and rows[21, 0, 10]["attack"]["effective"]
 
@@ -377,6 +382,12 @@ def test_command_writes_the_same_results_twice(tmp_path):
         (0, 0), (7, 0), (21, 0), (0, 40), (0, 200)
     }
     assert len(made["limits"]) == 5 * 3 * 3
+    # Each number of campaigns has streams of its own, so the targets' traffic differs
+    traffic = [
+        [row["real_positives"] for row in made["campaigns"] if row["campaigns"] == n]
+        for n in (40, 200)
+    ]
+    assert traffic[0] != traffic[1]
     assert {row["age_pairs"] for row in made["item"]} == {None, 14 * 6_144}
 
     # Recall and attack success are about the same targets

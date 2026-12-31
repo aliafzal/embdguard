@@ -159,7 +159,7 @@ python -m embedguard.benchmark --data synthetic --out results/
 
 This writes `report.md` and `results.json`. The data is synthetic, so the results say nothing about real traffic. It scores `NewAccountDetector` and two simple baselines, but not the other detectors above. The report also shows where `NewAccountDetector` fails: with accounts prepared in advance, and on streams with harmless campaigns.
 
-The full run took 22 minutes with `--jobs 4` on four CPU cores. `--jobs` sets how many streams run at the same time, with one core each. `--quick` runs two small streams in about a minute, to check that everything works. The benchmark needs TorchRec.
+The full run took 32 minutes with `--jobs 4` on four CPU cores. `--jobs` sets how many streams run at the same time, with one core each. `--quick` runs two small streams in about a minute, to check that everything works. The benchmark needs TorchRec.
 
 ## Logging
 
