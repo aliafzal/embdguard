@@ -249,6 +249,7 @@ def test_surge_ignores_a_steadily_popular_row():
 def test_surge_works_while_rows_are_cut():
     # guard's view, 20,000 rows, top_k=200, 24 exchanges per window, five windows of history:
     # row 0 takes 5% of lookups throughout, row 7 gets 12 more per exchange in the last window.
+    # All other rows are equally likely. With Zipf popularity the test would miss the mistake.
     # Row 7 scores highest. With counts.sum() as the window's total, row 0 does
 def test_totals_include_unreported_lookups(): ...    # a scorer that records its inputs
 def test_popularity_flags_the_popular_row(): ...
