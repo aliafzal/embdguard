@@ -16,6 +16,8 @@ from embedguard.stats import StatAccumulator
 class EmbeddingDriftDetector(BaseDetector):
     """Alerts when embedding rows drift anomalously far from a reference snapshot."""
 
+    needs = BaseDetector.needs | {"weights"}
+
     def __init__(
         self,
         drift_threshold_z: float = 3.0,

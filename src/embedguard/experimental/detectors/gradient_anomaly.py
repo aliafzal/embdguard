@@ -13,6 +13,8 @@ from embedguard.stats import StatAccumulator
 class GradientAnomalyDetector(BaseDetector):
     """Alerts when embedding gradient norms spike beyond a z-score threshold."""
 
+    needs = BaseDetector.needs | {"gradients"}
+
     def __init__(
         self,
         threshold_z: float = 3.0,

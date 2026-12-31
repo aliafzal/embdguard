@@ -12,6 +12,8 @@ from embedguard.stats import StatAccumulator
 class GradientDistributionDetector(BaseDetector):
     """Alerts when gradient distribution shape becomes anomalous."""
 
+    needs = BaseDetector.needs | {"gradients"}
+
     def __init__(
         self,
         kurtosis_z: float = 3.0,

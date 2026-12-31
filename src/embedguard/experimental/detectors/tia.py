@@ -22,6 +22,8 @@ class TIADetector(BaseDetector):
     ``guard.run_detector(tia)`` or set a large ``check_interval``.
     """
 
+    needs = BaseDetector.needs | {"weights"}
+
     def __init__(
         self,
         watch_items: list[int],
