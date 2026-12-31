@@ -168,6 +168,63 @@ def test_detectors_ignore_steps_without_a_completed_lookup(collection, no_lookup
         assert list(temporal._top_k_history["t"]) == history
 
 
+def train(collection, guard, steps):
+    """Run one guard step per list of rows, with no lookup for None. Return the alerts."""
+    alerts = []
+    for rows in steps:
+        if rows is not None:
+            look_up(collection, f0=rows).backward()
+        alerts += guard.step()
+    return alerts
+
+
+def test_lookups_between_checks_reach_the_detectors(collection):
+    # every check falls on a step that does not train the table
+    frequency = AccessFrequencyDetector(concentration_threshold=1.5, min_steps=1)
+    temporal = TemporalAccessDetector(burst_window=3, min_steps=1)
+    with EmbedGuard(collection, check_interval=2) as guard:
+        guard.add_detector(frequency).add_detector(temporal)
+        alerts = train(collection, guard, [[7, 1], None, [7, 2], None, [7, 3], None])
+    assert frequency._access_counts["t"] == {7: 3, 1: 1, 2: 1, 3: 1}
+    assert {a.detector for a in alerts} == {"access_frequency", "temporal_access"}
+    named = {a.details.get("hottest_row", a.details.get("row_id")) for a in alerts}
+    assert named == {7}
+
+
+@pytest.mark.parametrize("check_interval", [2, 3, 6])
+def test_check_interval_does_not_change_what_the_detectors_have_seen(
+    collection, check_interval
+):
+    steps = [[1, 7], [2, 7, 7], None, [3, 7], [7], [4, 5]]
+    seen = []
+    for interval in (1, check_interval):
+        frequency, temporal = AccessFrequencyDetector(), TemporalAccessDetector()
+        with EmbedGuard(collection, check_interval=interval) as guard:
+            guard.add_detector(frequency).add_detector(temporal)
+            train(collection, guard, steps)
+        seen.append(
+            (frequency._access_counts, temporal._prev_ids, temporal._top_k_history)
+        )
+    assert seen[0] == seen[1]
+    assert seen[0][0]["t"][7] == 4
+
+
+def test_a_check_reports_each_row_and_signal_once(collection):
+    temporal = TemporalAccessDetector(burst_window=2, min_steps=1)
+    with EmbedGuard(collection, check_interval=6) as guard:
+        guard.add_detector(temporal)
+        alerts = train(collection, guard, [[7]] * 6)
+    assert sorted(a.details["signal"] for a in alerts) == ["burst", "jaccard"]
+
+
+def test_overlap_between_checks_is_reported(collection):
+    temporal = TemporalAccessDetector(min_steps=1)
+    with EmbedGuard(collection, check_interval=4) as guard:
+        guard.add_detector(temporal)
+        alerts = train(collection, guard, [[1, 2], [1, 2], [3], [4]])
+    assert [a.details["signal"] for a in alerts] == ["jaccard"]
+
+
 def test_reusing_the_batch_buffer_does_not_change_a_record(collection, observer):
     def batch(rows):
         return examples().KeyedJaggedTensor(

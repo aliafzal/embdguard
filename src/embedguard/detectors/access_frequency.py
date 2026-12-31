@@ -39,15 +39,15 @@ class AccessFrequencyDetector(BaseDetector):
             if self._tables and table_name not in self._tables:
                 continue
 
-            # Update access counts from this step's accessed_ids,
-            # which are None if the table had no lookup
-            latest_ids = acc.latest("accessed_ids")
-            if not isinstance(latest_ids, (list, np.ndarray)):
+            # One list per step that looked up the table since the last check
+            steps = acc.since_check("accessed_ids")
+            if not steps:
                 continue
 
             if table_name not in self._access_counts:
                 self._access_counts[table_name] = collections.Counter()
-            self._access_counts[table_name].update(latest_ids)
+            for ids in steps:
+                self._access_counts[table_name].update(ids)
 
             if self._step_count < self._min_steps:
                 continue

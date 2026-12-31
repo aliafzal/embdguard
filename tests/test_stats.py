@@ -71,11 +71,14 @@ def test_stat_names():
 import pytest  # noqa: E402 (needed for pytest.approx)
 
 
-def test_latest_ignores_older_steps():
-    acc = StatAccumulator()
-    assert acc.latest("accessed_ids") is None
+def test_since_check_returns_only_the_steps_since_the_last_check():
+    acc = StatAccumulator(window_size=2)
+    assert acc.since_check("accessed_ids") == []
     acc.push({"accessed_ids": [1, 2]})
-    assert acc.latest("accessed_ids") == [1, 2]
+    assert acc.since_check("accessed_ids") == [[1, 2]]
+    acc.push({}, continues=True)
+    acc.push({"accessed_ids": [3]}, continues=True)
+    acc.push({"accessed_ids": [4]}, continues=True)
+    assert acc.since_check("accessed_ids") == [[1, 2], [3], [4]]  # not cut to the window
     acc.push({})
-    assert acc.latest("accessed_ids") is None
-    assert list(acc.get("accessed_ids")[-1]) == [1, 2]
+    assert acc.since_check("accessed_ids") == []

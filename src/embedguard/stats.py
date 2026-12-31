@@ -13,12 +13,18 @@ class StatAccumulator:
     def __init__(self, window_size: int = 100):
         self._window_size = window_size
         self._buffers: dict[str, collections.deque] = {}
-        self._latest: dict = {}
+        self._since_check: list[dict] = []
         self._count = 0
 
-    def push(self, stats: dict) -> None:
-        """Record one step's statistics."""
-        self._latest = dict(stats)
+    def push(self, stats: dict, *, continues: bool = False) -> None:
+        """Record one step's statistics.
+
+        ``continues`` means the detectors have not run since the previous push, so
+        ``since_check`` keeps the earlier values too.
+        """
+        if not continues:
+            self._since_check = []
+        self._since_check.append(dict(stats))
         for name, value in stats.items():
             if name not in self._buffers:
                 self._buffers[name] = collections.deque(maxlen=self._window_size)
@@ -42,12 +48,13 @@ class StatAccumulator:
         except ValueError:
             return list(self._buffers[stat_name])
 
-    def latest(self, stat_name: str):
-        """Return the value pushed in the latest step, or None if that step had none.
+    def since_check(self, stat_name: str) -> list:
+        """Return the values pushed since the detectors last ran, oldest first.
 
-        ``get(stat_name)[-1]`` may come from an older step.
+        Steps without the stat are left out, so the list is empty if no step had it.
+        Unlike ``get``, it holds no value that an earlier check has already used.
         """
-        return self._latest.get(stat_name)
+        return [stats[stat_name] for stats in self._since_check if stat_name in stats]
 
     def rolling_mean(self, stat_name: str, n: int = None) -> float:
         """Mean of last n values (default: all in window)."""

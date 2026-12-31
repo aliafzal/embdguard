@@ -169,8 +169,10 @@ class EmbedGuard:
         for hooks in self._hooks_list:
             for table, stats in hooks.collect().items():
                 step_stats[table].update(stats)
+        # Keep every step's lookups until the detectors have run
+        checked_last_step = (self._step_count - 1) % self._check_interval == 0
         for table, stats in step_stats.items():
-            self._table_stats[table].push(stats)
+            self._table_stats[table].push(stats, continues=not checked_last_step)
 
         # Log only what this step measured
         if self._logger:
