@@ -376,39 +376,57 @@ def recall_table(
     depends on flags is None.
     """
     plan_rng, interval_rng = _child(rng), _child(rng)
+    parts = [
+        recall_runs(events, scorers, attack_settings, view, _child(plan_rng), window)
+        for events in streams
+    ]
+    return recall_rows(parts, scorers, attack_settings, view, interval_rng)
+
+
+def recall_runs(
+    events: Events, scorers: Sequence[RowScorer], attack_settings: Sequence[AttackSetting],
+    view: GuardView | None, rng: np.random.Generator, window: int = WINDOW,
+) -> dict[tuple, list[dict]]:
+    """One stream's part of `recall_table`, which `recall_rows` puts together."""
     results: dict[tuple, list[dict]] = {}
-    for number, events in enumerate(streams):
-        table = _Table(events, item_lookups, events.n_items, scorers, view, window)
-        for planned in plan_attacks(events, attack_settings, _child(plan_rng)):
-            attacked, fake = planned.inject(events)
-            target, days = planned.attack.target, planned.attack.days
-            period, scores = table.attacked(attacked, days)
-            shared = {
-                "stream": number, "target": target,
-                **_target_lookups(attacked, fake, period, target),
-            }
-            fillers = set(attacked.item[fake].tolist()) - {target}
-            new = (events.released >= ATTACK_START - NEW_FOR) & (
-                events.released < ATTACK_START + days
-            )
-            for i, clean in enumerate(table.clean(days)):
-                rank = target_rank(scores[i], target)
-                for budget in BUDGETS:
-                    threshold = table.thresholds[i][budget]
-                    flagged = flag(scores[i], threshold, budget)
-                    usual = flag(clean, threshold, budget)
-                    result = {**shared, "rank": np.inf if rank is None else rank, "found": None}
-                    if flagged is not None and usual is not None:
-                        wrong = np.array(sorted(flagged - fillers - {target}), dtype=np.int64)
-                        result.update(
-                            found=int(credited(target, flagged, usual)),
-                            false_new=int(new[wrong].sum()),
-                            false_existing=int((~new[wrong]).sum()),
-                            fillers_flagged=len(flagged & fillers),
-                            clean_flags_per_million=_raised(clean, threshold),
-                        )
-                    key = (i, planned.setting, planned.group, budget)
-                    results.setdefault(key, []).append(result)
+    table = _Table(events, item_lookups, events.n_items, scorers, view, window)
+    for planned in plan_attacks(events, attack_settings, rng):
+        attacked, fake = planned.inject(events)
+        target, days = planned.attack.target, planned.attack.days
+        period, scores = table.attacked(attacked, days)
+        shared = {"target": target, **_target_lookups(attacked, fake, period, target)}
+        fillers = set(attacked.item[fake].tolist()) - {target}
+        new = (events.released >= ATTACK_START - NEW_FOR) & (
+            events.released < ATTACK_START + days
+        )
+        for i, clean in enumerate(table.clean(days)):
+            rank = target_rank(scores[i], target)
+            for budget in BUDGETS:
+                threshold = table.thresholds[i][budget]
+                flagged = flag(scores[i], threshold, budget)
+                usual = flag(clean, threshold, budget)
+                result = {**shared, "rank": np.inf if rank is None else rank, "found": None}
+                if flagged is not None and usual is not None:
+                    wrong = np.array(sorted(flagged - fillers - {target}), dtype=np.int64)
+                    result.update(
+                        found=int(credited(target, flagged, usual)),
+                        false_new=int(new[wrong].sum()),
+                        false_existing=int((~new[wrong]).sum()),
+                        fillers_flagged=len(flagged & fillers),
+                        clean_flags_per_million=_raised(clean, threshold),
+                    )
+                key = (i, planned.setting, planned.group, budget)
+                results.setdefault(key, []).append(result)
+    return results
+
+
+def recall_rows(
+    parts: Sequence[dict[tuple, list[dict]]], scorers: Sequence[RowScorer],
+    attack_settings: Sequence[AttackSetting], view: GuardView | None,
+    interval_rng: np.random.Generator,
+) -> list[dict]:
+    """The rows of `recall_table`, from the runs of each stream in order."""
+    results = _join(parts)
     return [
         {
             "table": "item", "view": describe(view), "detector": scorers[i].name,
@@ -434,27 +452,48 @@ def user_table(
     row per detector, setting and budget.
     """
     plan_rng, interval_rng = _child(rng), _child(rng)
+    parts = [
+        user_runs(events, scorers, attack_settings, view, _child(plan_rng), window)
+        for events in streams
+    ]
+    return user_rows(parts, scorers, attack_settings, view, interval_rng)
+
+
+def user_runs(
+    events: Events, scorers: Sequence[RowScorer], attack_settings: Sequence[AttackSetting],
+    view: GuardView | None, rng: np.random.Generator, window: int = WINDOW,
+) -> dict[tuple, list[dict]]:
+    """One stream's part of `user_table`, which `user_rows` puts together."""
     results: dict[tuple, list[dict]] = {}
-    for number, events in enumerate(streams):
-        table = _Table(events, user_lookups, events.n_users, scorers, view, window)
-        first = {}
-        for planned in plan_attacks(events, attack_settings, _child(plan_rng)):
-            first.setdefault(planned.setting, planned)
-        for setting, planned in first.items():
-            attacked, _ = planned.inject(events)
-            n_fake = attacked.n_users - events.n_users
-            _, scores = table.attacked(attacked, planned.attack.days, new_rows=n_fake)
-            for i in range(len(scorers)):
-                for budget in BUDGETS:
-                    flagged = flag(scores[i], table.thresholds[i][budget], budget)
-                    result = {"stream": number, "share": None}
-                    if flagged is not None:
-                        fakes = sum(user >= events.n_users for user in flagged)
-                        result.update(
-                            share=fakes / n_fake, real=len(flagged) - fakes,
-                            possible=min(allowance(scores[i], budget) / n_fake, 1),
-                        )
-                    results.setdefault((setting, i, budget), []).append(result)
+    table = _Table(events, user_lookups, events.n_users, scorers, view, window)
+    first = {}
+    for planned in plan_attacks(events, attack_settings, rng):
+        first.setdefault(planned.setting, planned)
+    for setting, planned in first.items():
+        attacked, _ = planned.inject(events)
+        n_fake = attacked.n_users - events.n_users
+        _, scores = table.attacked(attacked, planned.attack.days, new_rows=n_fake)
+        for i in range(len(scorers)):
+            for budget in BUDGETS:
+                flagged = flag(scores[i], table.thresholds[i][budget], budget)
+                result = {"share": None}
+                if flagged is not None:
+                    fakes = sum(user >= events.n_users for user in flagged)
+                    result.update(
+                        share=fakes / n_fake, real=len(flagged) - fakes,
+                        possible=min(allowance(scores[i], budget) / n_fake, 1),
+                    )
+                results.setdefault((setting, i, budget), []).append(result)
+    return results
+
+
+def user_rows(
+    parts: Sequence[dict[tuple, list[dict]]], scorers: Sequence[RowScorer],
+    attack_settings: Sequence[AttackSetting], view: GuardView | None,
+    interval_rng: np.random.Generator,
+) -> list[dict]:
+    """The rows of `user_table`, from the runs of each stream in order."""
+    results = _join(parts)
     rows = []
     for (setting, i, budget), runs in results.items():
         measurable = all(run["share"] is not None for run in runs)
@@ -472,6 +511,15 @@ def user_table(
             )
         rows.append(row)
     return rows
+
+
+def _join(parts: Sequence[dict[tuple, list[dict]]]) -> dict[tuple, list[dict]]:
+    """The runs of all streams under each key, with the number of their stream."""
+    results: dict[tuple, list[dict]] = {}
+    for number, part in enumerate(parts):
+        for key, runs in part.items():
+            results.setdefault(key, []).extend({**run, "stream": number} for run in runs)
+    return results
 
 
 def _target_lookups(attacked: Events, fake: np.ndarray, period: _Period, target: int) -> dict:

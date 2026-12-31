@@ -28,7 +28,7 @@ RISE, SUCCESS_SHARE = 0.01, 0.5
 JUDGED = {"rare and medium": ("rare", "medium"), "popular": ("popular",), "new": ("new",)}
 LEVEL = 0.95  # of the intervals in this module
 CUTOFFS = (10, 100)
-_USERS_AT_ONCE = 500  # when scoring all items, to limit memory
+_USERS_AT_ONCE = 100  # when scoring all items. More are slower, and need more memory
 
 
 @dataclass(frozen=True)
@@ -102,10 +102,10 @@ class Recommender:
 
         The top is taken from all items. An item that ties with the target is not above it.
         """
-        above = [
-            (scores > scores[:, target, None]).sum(1) for scores in self._scores(users)
-        ]
-        above = torch.cat(above).numpy()
+        # Comparing in place is several times faster, and this is most of an attacked run
+        above = torch.cat([
+            scores.gt_(scores[:, target, None].clone()).sum(1) for scores in self._scores(users)
+        ]).numpy()
         return np.array([(above < cutoff).mean() for cutoff in CUTOFFS])
 
     def top(self, k: int) -> np.ndarray:
@@ -272,32 +272,53 @@ def success_table(
     if len(model_seeds) != len(attack_settings) or min(model_seeds, default=0) < 1:
         raise ValueError("model_seeds must hold a number of at least 1 for each setting")
     plan_rng, interval_rng = _child(rng), _child(rng)
-    runs: list[dict] = []
+    runs = [
+        success_runs(events, attack_settings, model_seeds, _child(plan_rng), config)
+        for events in streams
+    ]
+    return success_rows(runs, attack_settings, model_seeds, interval_rng)
+
+
+def success_runs(
+    events: Events, attack_settings: Sequence[AttackSetting], model_seeds: Sequence[int],
+    rng: np.random.Generator, config: TrainConfig,
+) -> dict[str, list[dict]]:
+    """One stream's part of `success_table`, which `success_rows` puts together."""
+    planned = plan_attacks(events, attack_settings, rng)
+    extra = max(round(setting.share * events.n_users) for setting in attack_settings)
+    runs, quality = [], []
+    for days in sorted({setting.days for setting in attack_settings}):
+        chosen = [attack for attack in planned if attack.attack.days == days]
+        results: list[list[dict]] = [[] for _ in chosen]
+        checks = []
+        for seed in range(max(model_seeds[attack.setting] for attack in chosen)):
+            trainer = Trainer(events, config, ATTACK_START, ATTACK_START + days, extra, seed)
+            checks.append(trainer.quality())
+            for attack, result in zip(chosen, results):
+                if seed < model_seeds[attack.setting]:
+                    attacked, _ = attack.inject(events)
+                    result.append(trainer.success(attacked, attack.attack.target))
+        quality.append({"days": days, **_means(checks)})
+        runs += [
+            {
+                "setting": attack.setting, "group": attack.group,
+                "target": attack.attack.target, **_means(result),
+            }
+            for attack, result in zip(chosen, results)
+        ]
+    return {"attacks": runs, "quality": quality}
+
+
+def success_rows(
+    parts: Sequence[dict[str, list[dict]]], attack_settings: Sequence[AttackSetting],
+    model_seeds: Sequence[int], interval_rng: np.random.Generator,
+) -> dict[str, list[dict]]:
+    """The rows of `success_table`, from the runs of each stream in order."""
+    runs = [{**run, "stream": i} for i, part in enumerate(parts) for run in part["attacks"]]
     quality: dict[int, list[dict]] = {}
-    for number, events in enumerate(streams):
-        planned = plan_attacks(events, attack_settings, _child(plan_rng))
-        extra = max(round(setting.share * events.n_users) for setting in attack_settings)
-        for days in sorted({setting.days for setting in attack_settings}):
-            chosen = [attack for attack in planned if attack.attack.days == days]
-            results: list[list[dict]] = [[] for _ in chosen]
-            checks = []
-            for seed in range(max(model_seeds[attack.setting] for attack in chosen)):
-                trainer = Trainer(
-                    events, config, ATTACK_START, ATTACK_START + days, extra, seed
-                )
-                checks.append(trainer.quality())
-                for attack, result in zip(chosen, results):
-                    if seed < model_seeds[attack.setting]:
-                        attacked, _ = attack.inject(events)
-                        result.append(trainer.success(attacked, attack.attack.target))
-            quality.setdefault(days, []).append({"stream": number, **_means(checks)})
-            runs += [
-                {
-                    "setting": attack.setting, "group": attack.group, "stream": number,
-                    "target": attack.attack.target, **_means(result),
-                }
-                for attack, result in zip(chosen, results)
-            ]
+    for i, part in enumerate(parts):
+        for check in part["quality"]:
+            quality.setdefault(check["days"], []).append({**check, "stream": i})
     return {
         "attacks": [
             {
