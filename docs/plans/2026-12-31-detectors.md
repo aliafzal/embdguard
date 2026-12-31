@@ -70,13 +70,13 @@ class AttackSetting:    # the same field
     prepared: int = 0
 ```
 
-- [ ] Arrivals follow `with_arrivals` in the probe: an account ends at a random time, and a new one goes on with the same tastes and activity. Times, items and negatives equal those of `arrivals=0` with the same seed, so draw the arrivals from a generator of their own.
-- [ ] A campaign follows `with_campaigns`: 20 to 200 real new users, within 7 days, each look up one item once, plus 30 proportional items. The item is drawn in proportion to popularity. Campaign users are real: they are not in the mask of fake events. `active_users` does not include them.
-- [ ] `inject` takes `share` of `active_users`, and so does everything else that turns a share into a number. With `n_users`, 3% would be about 270 fakes instead of 150.
-- [ ] With `prepared`, each fake user also looks up one filler on day `start - prepared`, chosen from what was public then. It never looks up the target before `start`. Raise `ValueError` if that day is before day 0. Replay takes its history from before the attack out of the attacked stream then, because the two streams no longer agree up to `start`.
-- [ ] Training restarts prepared attacks from an earlier checkpoint. `success_table` makes one `Trainer` per pair of `days` and `prepared`, with `start=ATTACK_START - prepared` and the same `end`. The first prepared event falls on that day, so the check that the streams agree up to the checkpoint stays as it is. The clean model does not depend on where the checkpoint was, so `quality` still has one row per duration, computed once.
-- [ ] Attack success and quality use only real users with an event in the 7 days before the time of measurement. Accounts that have ended would otherwise dilute both.
-- [ ] Write the failing tests:
+- [x] Arrivals follow `with_arrivals` in the probe: an account ends at a random time, and a new one goes on with the same tastes and activity. Times, items and negatives equal those of `arrivals=0` with the same seed, so draw the arrivals from a generator of their own.
+- [x] A campaign follows `with_campaigns`: 20 to 200 real new users, within 7 days, each look up one item once, plus 30 proportional items. The item is drawn in proportion to popularity. Campaign users are real: they are not in the mask of fake events. `active_users` does not include them.
+- [x] `inject` takes `share` of `active_users`, and so does everything else that turns a share into a number. With `n_users`, 3% would be about 270 fakes instead of 150.
+- [x] With `prepared`, each fake user also looks up one filler on day `start - prepared`, chosen from what was public then. It never looks up the target before `start`. Raise `ValueError` if that day is before day 0. Replay takes its history from before the attack out of the attacked stream then, because the two streams no longer agree up to `start`.
+- [x] Training restarts prepared attacks from an earlier checkpoint. `success_table` makes one `Trainer` per pair of `days` and `prepared`, with `start=ATTACK_START - prepared` and the same `end`. The first prepared event falls on that day, so the check that the streams agree up to the checkpoint stays as it is. The clean model does not depend on where the checkpoint was, so `quality` still has one row per duration, computed once.
+- [x] Attack success and quality use only real users with an event in the 7 days before the time of measurement. Accounts that have ended would otherwise dilute both.
+- [x] Write the failing tests:
 
 ```python
 def test_arrivals_change_only_the_users(): ...
@@ -92,8 +92,8 @@ def test_success_of_prepared_attacks():
     # and the clean models of the two trainers are equal, bit for bit
 ```
 
-- [ ] Verify: run the default benchmark again. State in the pull request whether the headline setting is still effective and whether the model still beats popularity, beside the earlier values. If the setting is no longer effective, add needs-owner and do not change `arrivals` to repair it.
-- [ ] Commits: `Let real accounts come and go in the synthetic stream`, `Add prepared accounts and harmless campaigns`
+- [x] Verify: run the default benchmark again. State in the pull request whether the headline setting is still effective and whether the model still beats popularity, beside the earlier values. If the setting is no longer effective, add needs-owner and do not change `arrivals` to repair it.
+- [x] Commits: `Let real accounts come and go in the synthetic stream`, `Add prepared accounts and harmless campaigns`
 
 ### Task 2: Count new accounts per item
 

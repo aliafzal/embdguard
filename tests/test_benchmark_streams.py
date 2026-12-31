@@ -178,6 +178,40 @@ def test_impossible_arrivals_are_refused(arrivals):
         synthetic(replace(SMALL, arrivals=arrivals), seed=0)
 
 
+def test_campaigns_bring_new_users_to_one_item():
+    config = replace(SMALL, days=20)
+    calm, busy = synthetic(config, 0), synthetic(replace(config, campaigns=3), 0)
+    assert busy.active_users == calm.active_users == 200
+    added = busy.user >= calm.n_users
+    for name in ("time", "user", "item", "negative"):
+        assert np.array_equal(getattr(busy, name)[~added], getattr(calm, name)), name
+
+    known = set(calm.item[calm.time < 1].tolist())
+    users = np.arange(calm.n_users, busy.n_users)
+    items = {user: busy.item[busy.user == user] for user in users.tolist()}
+    assert {len(looked_up) for looked_up in items.values()} == {31}
+    # Users of one campaign have consecutive IDs, and exactly one item that all of them look up
+    found, first = [], 0
+    while first < len(users):
+        common, last = set(items[users[first]].tolist()), first
+        while last < len(users) and common & set(items[users[last]].tolist()):
+            common &= set(items[users[last]].tolist())
+            last += 1
+        found.append((common, last - first))
+        times = busy.time[np.isin(busy.user, users[first:last])]
+        assert times.min() >= 1 and times.max() - times.min() < 7
+        first = last
+    assert len(found) == 3
+    for common, size in found:
+        assert len(common) == 1 and common <= known and 20 <= size <= 200
+
+
+def test_campaigns_that_do_not_fit_are_refused():
+    for changes in (dict(campaigns=-1), dict(campaigns=1, days=8)):
+        with pytest.raises(ValueError, match="campaigns"):
+            synthetic(replace(SMALL, **changes), seed=0)
+
+
 def test_groups_follow_the_counts():
     # Items 0 to 4 have 1, 5, 6, 100 and 101 events on day 1, item 5 has none
     counts = [1, 5, 6, 100, 101]

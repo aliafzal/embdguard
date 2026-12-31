@@ -287,6 +287,51 @@ def test_success_table_judges_the_attacks_of_the_recall_table():
     run_ranks(check_success_table, 1, 1)
 
 
+def check_success_of_prepared_attacks(rank):
+    streams = [synthetic(TINY, seed) for seed in range(2)]
+    events = streams[0]
+    settings = [
+        AttackSetting(share=0.05, targets=1), AttackSetting(share=0.05, prepared=7, targets=1)
+    ]
+    table = success_table(streams, settings, [1, 2], rng(3))
+    expect(len(table["attacks"]), 6, "rows")
+    for row in table["attacks"]:
+        assert np.isfinite(row["rises"]).all() and len(row["rises"]) > 0, f"{row}"
+    usual, early = (
+        Trainer(events, CONFIG, ATTACK_START - prepared, END, 50, seed=0) for prepared in (0, 7)
+    )
+    assert early.first < usual.first, "the checkpoint is before the first prepared event"
+    for a, b in zip(usual._clean[0], early._clean[0]):
+        assert torch.equal(a, b), "the clean models of the two trainers differ"
+
+    # One row per duration, over the models of both kinds of attack, each counted once
+    expect([row["days"] for row in table["quality"]], [7], "durations")
+    expected = np.mean([
+        Trainer(stream, CONFIG, ATTACK_START, END, 50, seed).quality()["model"]
+        for stream in streams for seed in range(2)
+    ])
+    assert abs(table["quality"][0]["model"] - expected) < 1e-12, "the mean over all models"
+
+    row = next(
+        row for row in table["attacks"]
+        if row["setting"]["prepared"] == 7 and row["group"] == "popular"
+    )
+    planned = plan_attacks(events, settings, _child(_child(rng(3))))
+    plan = next(p for p in planned if p.setting == 1 and p.group == "popular")
+    second = Trainer(events, CONFIG, ATTACK_START - 7, END, 50, seed=1)
+    attacked, _ = plan.inject(events)
+    rises = [t.success(attacked, plan.attack.target)["rise_hr100"] for t in (early, second)]
+    assert abs(row["rises"][0] - np.mean(rises)) < 1e-12, "the rise of a prepared attack"
+    expect_error(
+        ValueError, ["before the checkpoint"],
+        lambda: usual.success(attacked, plan.attack.target),
+    )
+
+
+def test_success_of_prepared_attacks():
+    run_ranks(check_success_of_prepared_attacks, 1, 1)
+
+
 @pytest.mark.parametrize("gains, better", [
     ([0.02, 0.03, 0.05, 0.04], True),
     ([0.02, 0.03, 0.05, -0.04], False),  # better on average, but not reliably

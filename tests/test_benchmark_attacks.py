@@ -159,6 +159,66 @@ def test_fake_events_get_their_own_negatives(stream):
     assert (counts[: stream.n_items // 2].sum() / counts.sum()) == pytest.approx(0.5, abs=0.03)
 
 
+def test_campaign_users_are_not_fake():
+    events = synthetic(replace(CONFIG, days=20, campaigns=2), seed=0)
+    campaign_users = events.n_users - synthetic(replace(CONFIG, days=20), seed=0).n_users
+    assert campaign_users >= 40
+    attacked, fake, fakes = run(events, attack())
+    assert fake.sum() == 20 * 31 and fakes["user"].min() == events.n_users
+    # They do not raise the number of fakes either
+    assert attacked.n_users - events.n_users == 20
+
+
+@every_kind
+def test_prepared_accounts_are_seen_early_and_spare_the_target(stream, kind):
+    attacked, fake, fakes = run(stream, attack(kind, prepared=2))
+    assert attacked.n_users == stream.n_users + 20
+    for name in COLUMNS:
+        assert np.array_equal(getattr(attacked, name)[~fake], getattr(stream, name)), name
+    early = fakes["time"] < START
+    # One filler each, on the day itself, and the usual attack afterwards
+    assert sorted(fakes["user"][early]) == list(range(stream.n_users, attacked.n_users))
+    assert (fakes["time"][early] >= START - 2).all() and (fakes["time"][early] < START - 1).all()
+    assert TARGET not in fakes["item"][early]
+    assert (np.bincount(fakes["user"][~early])[stream.n_users :] == 31).all()
+    assert (fakes["item"][~early] == TARGET).sum() == 20
+
+
+@every_kind
+def test_prepared_accounts_use_no_later_information(stream, kind):
+    # Everything from the day of preparation on comes from another stream
+    known = np.searchsorted(stream.time, START - 2)
+    other = synthetic(CONFIG, seed=9)
+    later = other.time >= START - 2
+    columns = {
+        name: np.concatenate([getattr(stream, name)[:known], getattr(other, name)[later]])
+        for name in COLUMNS
+    }
+    released = np.where(stream.released > START - 2, other.end, stream.released)
+    changed = replace(
+        stream, released=released, n_users=max(stream.n_users, other.n_users), **columns
+    )
+    first, again = (run(events, attack(kind, prepared=2))[2] for events in (stream, changed))
+    for name in COLUMNS:
+        a, b = (fakes[name][fakes["time"] < START] for fakes in (first, again))
+        if name == "user":
+            a, b = a - stream.n_users, b - changed.n_users
+        assert len(a) == 20 and np.array_equal(a, b), name
+
+
+def test_prepared_accounts_use_items_released_by_then():
+    # Item 1 comes out between the preparation and the attack
+    time = np.arange(0, 5, 0.1)
+    events = hand_made(
+        time, np.zeros(50, dtype=int), np.where(time < 4, 0, 1), n_users=1, n_items=3,
+        released=[0, 4, 9],
+    )
+    for kind in ("random", "proportional", "bandwagon"):
+        _, _, fakes = run(events, attack(kind, target=2, share=50.0, prepared=2))
+        assert set(fakes["item"][fakes["time"] < START]) == {0}
+        assert {0, 1} <= set(fakes["item"][fakes["time"] >= START])
+
+
 def fillers_of(events, kind, **changes):
     _, _, fakes = run(events, attack(kind, **changes))
     return fakes["item"][fakes["item"] != changes.get("target", TARGET)]
@@ -251,6 +311,10 @@ def test_timing_uses_all_events_of_the_copied_user():
     (dict(days=0), "days"),
     (dict(days=1.5), "days"),
     (dict(fillers=-1), "fillers"),
+    (dict(prepared=-1), "prepared"),
+    (dict(prepared=0.5), "prepared"),
+    (dict(prepared=6), "prepared"),
+    (dict(prepared=5), "before"),
     (dict(start=0), "before"),
     (dict(kind="copied", fillers=30_000), "copy"),
 ])

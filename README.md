@@ -124,7 +124,7 @@ Each is in its own module under `embedguard.detectors`, as in the example above.
 
 ## Benchmark
 
-The benchmark adds fake accounts to a stream of events and measures how many attacked items a detector finds within a limited number of flags. It also trains a small model to check whether each attack works at all:
+The benchmark adds fake accounts to a stream of events, in which real accounts also come and go, and measures how many attacked items a detector finds within a limited number of flags. It also trains a small model to check whether each attack works at all:
 
 ```bash
 python -m embedguard.benchmark --data synthetic --out results/

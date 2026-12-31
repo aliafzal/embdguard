@@ -161,8 +161,9 @@ def _sharded_tables(n_users: int, n_items: int, config: TrainConfig) -> torch.nn
 class Trainer:
     """Trains on one stream, and again on attacked versions of it from the same checkpoint.
 
-    `start` and `end` of the attack are in days. The checkpoint is taken after the last full
-    batch before `start`. `extra_users` is the largest number of fake users to come.
+    `start` and `end` of the attack are in days. If the fake accounts are first used before the
+    attack, `start` is that day. The checkpoint is taken after the last full batch before
+    `start`. `extra_users` is the largest number of fake users to come.
     """
 
     def __init__(
@@ -298,19 +299,22 @@ def success_runs(
     """One stream's part of `success_table`, which `success_rows` puts together."""
     planned = plan_attacks(events, attack_settings, rng)
     extra = max(fake_users(events, setting.share) for setting in attack_settings)
-    runs, quality = [], []
-    for days in sorted({setting.days for setting in attack_settings}):
-        chosen = [attack for attack in planned if attack.attack.days == days]
+    runs: list[dict] = []
+    checks: dict[int, dict[int, dict]] = {}  # by duration and model seed
+    for days, prepared in sorted({(setting.days, setting.prepared) for setting in attack_settings}):
+        chosen = [p for p in planned if (p.attack.days, p.attack.prepared) == (days, prepared)]
         results: list[list[dict]] = [[] for _ in chosen]
-        checks = []
         for seed in range(max(model_seeds[attack.setting] for attack in chosen)):
-            trainer = Trainer(events, config, ATTACK_START, ATTACK_START + days, extra, seed)
-            checks.append(trainer.quality())
+            # The first fake events of prepared accounts must come after the checkpoint
+            start, end = ATTACK_START - prepared, ATTACK_START + days
+            trainer = Trainer(events, config, start, end, extra, seed)
+            # The clean model does not depend on the checkpoint, so one check per seed is enough
+            if seed not in checks.setdefault(days, {}):
+                checks[days][seed] = trainer.quality()
             for attack, result in zip(chosen, results):
                 if seed < model_seeds[attack.setting]:
                     attacked, _ = attack.inject(events)
                     result.append(trainer.success(attacked, attack.attack.target))
-        quality.append({"days": days, **_means(checks)})
         runs += [
             {
                 "setting": attack.setting, "group": attack.group,
@@ -318,6 +322,7 @@ def success_runs(
             }
             for attack, result in zip(chosen, results)
         ]
+    quality = [{"days": days, **_means(list(found.values()))} for days, found in checks.items()]
     return {"attacks": runs, "quality": quality}
 
 

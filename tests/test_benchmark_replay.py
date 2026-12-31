@@ -480,6 +480,50 @@ def test_history_and_thresholds_match_a_plain_replay(small):
             assert kept.thresholds[i][100] == choose_threshold(before, 100)
 
 
+def test_prepared_attack_matches_a_plain_replay(small):
+    # Its fake events before the attack belong to the history and move all later ones
+    events, scorers = small[0], [Popularity(), Surge()]
+    setting = replace(STRONG, share=0.2, prepared=7)  # 400 fakes, which move two exchanges
+    planned = plan_attacks(events, [setting], np.random.default_rng(0))[0]
+    assert planned.attack.prepared == 7
+    attacked, _ = planned.inject(events)
+    for lookups_of, n_rows in (
+        (item_lookups, events.n_items), (user_lookups, events.n_users)
+    ):
+        kept = replay_module._Table(events, lookups_of, n_rows, scorers, SMALL_VIEW, 24)
+        n_fake = attacked.n_users - events.n_users if lookups_of is user_lookups else 0
+        period, scores = kept.attacked(attacked, 7, n_fake, prepared=True)
+        start, end = 2 * np.searchsorted(attacked.time, [45, 52])
+        expected = reported(lookups_of(attacked)[: period.begin], SMALL_VIEW)
+        assert np.array_equal(period.history[: len(expected)], expected)
+        for i, scorer in enumerate(scorers):
+            again = replay(lookups_of(attacked), scorer, start, end, SMALL_VIEW)
+            for name in ("window", "row", "score"):
+                assert np.array_equal(getattr(scores[i], name), getattr(again, name)), name
+
+
+def test_tables_take_the_history_of_prepared_attacks_from_the_attacked_stream(small):
+    settings = [replace(STRONG, prepared=7)]
+    recorder = Recorder()
+    table(small, settings, scorers=[recorder])
+    expected = []
+    for planned in plan_attacks(small[0], settings, replay_module._child(
+        replay_module._child(np.random.default_rng(0))
+    )):
+        attacked, _ = planned.inject(small[0])
+        begin = 2 * np.searchsorted(attacked.time, ATTACK_START) // 400 * 400
+        expected.append(reported(item_lookups(attacked)[:begin], SMALL_VIEW, n_rows=10_000))
+    histories = {history.tobytes() for _, _, history, _ in recorder.calls}
+    assert all(history.tobytes() in histories for history in expected)
+
+    # Every fake account is known by then, so none is seen for the first time
+    # With full counts, and windows of 8,192 lookups
+    rows = user_table(
+        small, [FirstSeen()], settings, None, np.random.default_rng(0), window=2
+    )
+    assert [row["fakes_flagged"] for row in rows if row["budget"] == 100] == [0]
+
+
 def test_one_day_attack_has_a_full_window():
     events = synthetic(SyntheticConfig(), seed=0)
     start, end = 2 * np.searchsorted(events.time, [ATTACK_START, ATTACK_START + 1])
