@@ -17,6 +17,7 @@
 - Settings come from the research: windows of 49,152 pairs, an age of 14 windows, a floor of 0.05. Do not tune them on streams 0 to 19.
 - Synthetic results are labelled synthetic and stay out of the README.
 - Every report of this detector shows its two limits: prepared accounts and campaigns.
+- The age is a number of pairs, 14 windows of 49,152 or 688,128 in all. It is two weeks only at the synthetic stream's 50,000 a day. Wherever the limit is stated, state it in pairs first.
 - `import embedguard` and `import embedguard.benchmark` work without TorchRec.
 
 ## Not in this plan
@@ -29,12 +30,13 @@
 ## Review focus
 
 1. A pair is counted once per window, however often it occurs and on whichever ranks. (Task 2)
-2. A detector that needs pairs and gets none raises an error. It never reports "no alerts". (Task 3)
+2. If any rank skips `record_pairs` before any step, every rank raises an error. It never reports "no alerts". (Task 3)
 3. During warm-up every user looks new. No alert is raised, and the state is visible. (Tasks 2 and 3)
 4. A failure on one rank raises on all, and none hangs. (Task 3)
 5. The stream has new real users, so the detector is not helped by their absence. (Task 1)
 6. Fake users stay a share of the *active* users when accounts come and go. (Task 1)
 7. The report shows where the detector fails. (Task 4)
+8. A quiet calibration gives a threshold of 0. It neither stops training nor leaves a detector that can never alert. (Tasks 2 and 3)
 
 ## File structure
 
@@ -45,6 +47,8 @@ src/embedguard/
   guard.py                     record_pairs (task 3)
   benchmark/streams.py         arrivals and campaigns (task 1)
   benchmark/attacks.py         prepared accounts (task 1)
+  benchmark/training.py        checkpoints before the first prepared event (task 1)
+  benchmark/scoring.py         a threshold when few rows are suspicious (task 2)
   benchmark/replay.py, __main__.py   scoring from pairs, limits in the report (task 4)
 ```
 
@@ -70,6 +74,7 @@ class AttackSetting:    # the same field
 - [ ] A campaign follows `with_campaigns`: 20 to 200 real new users, within 7 days, each look up one item once, plus 30 proportional items. The item is drawn in proportion to popularity. Campaign users are real: they are not in the mask of fake events. `active_users` does not include them.
 - [ ] `inject` takes `share` of `active_users`, and so does everything else that turns a share into a number. With `n_users`, 3% would be about 270 fakes instead of 150.
 - [ ] With `prepared`, each fake user also looks up one filler on day `start - prepared`, chosen from what was public then. It never looks up the target before `start`. Raise `ValueError` if that day is before day 0. Replay takes its history from before the attack out of the attacked stream then, because the two streams no longer agree up to `start`.
+- [ ] Training restarts prepared attacks from an earlier checkpoint. `success_table` makes one `Trainer` per pair of `days` and `prepared`, with `start=ATTACK_START - prepared` and the same `end`. The first prepared event falls on that day, so the check that the streams agree up to the checkpoint stays as it is. The clean model does not depend on where the checkpoint was, so `quality` still has one row per duration, computed once.
 - [ ] Attack success and quality use only real users with an event in the 7 days before the time of measurement. Accounts that have ended would otherwise dilute both.
 - [ ] Write the failing tests:
 
@@ -82,6 +87,9 @@ def test_campaign_users_are_not_fake(): ...
 def test_prepared_accounts_are_seen_early_and_spare_the_target(): ...
 def test_prepared_accounts_use_no_later_information(): ...
 def test_ended_accounts_do_not_count_for_success(): ...
+def test_success_of_prepared_attacks():
+    # success_table with prepared=0 and prepared=7 on a small stream: both give a finite rise,
+    # and the clean models of the two trainers are equal, bit for bit
 ```
 
 - [ ] Verify: run the default benchmark again. State in the pull request whether the headline setting is still effective and whether the model still beats popularity, beside the earlier values. If the setting is no longer effective, add needs-owner and do not change `arrivals` to repair it.
@@ -89,7 +97,7 @@ def test_ended_accounts_do_not_count_for_success(): ...
 
 ### Task 2: Count new accounts per item
 
-**Files:** Create `src/embedguard/pairs.py`; Test `tests/test_pairs.py`
+**Files:** Create `src/embedguard/pairs.py`; Modify `benchmark/scoring.py`; Test `tests/test_pairs.py`, `tests/test_benchmark_scoring.py`
 
 **Produces:**
 
@@ -120,6 +128,7 @@ class NewAccounts:
 - [ ] A window closes at the first `add` after which it holds at least `window_pairs` pairs over all ranks. All pairs of that call belong to it. Every rank learns the total from an `all_reduce`, so all close it together.
 - [ ] The owner of a user keeps the window's distinct pairs, and the window in which each user was first seen, in an `int32` tensor of `slots` entries addressed by a second mix of the user. Users who share a slot share the earlier window, so a collision can hide a new account but never invent one. The docstring says to have at least eight slots per user a rank owns.
 - [ ] On closing, owners send (item, users, young) to rank `_mix(item, 1) % world_size`, which adds them up. The score is `surprise(young, max(users * Y / U, FLOOR))`, with `Y` and `U` summed over all items and ranks, and 0 if `young` is not above that. Each rank then shares its `keep` best rows above 0, and the best `keep` of all are returned.
+- [ ] Rows that score 0 are therefore missing from the result, so `choose_threshold` must read missing entries as zeros: if there are fewer entries than the allowance, the threshold is 0, also if there are none. This replaces its rule that the lowest score is the threshold when all entries fit, and its error for an empty period. An allowance below 1 still gives `None`. The guard and the benchmark both call this one function. Popularity and surge do not change, because replay keeps rows that score 0. Update the two tests that hold the old rule, `test_threshold_is_the_lowest_score_if_all_entries_fit` and the last case of `test_scores_must_be_complete`.
 - [ ] Refuse users and rows of different lengths, floating point values and negative IDs with `ValueError`.
 - [ ] Write the failing tests:
 
@@ -134,6 +143,9 @@ def test_pair_seen_on_two_ranks_counts_once(): ...
 def test_collision_never_makes_a_user_young(): ...   # slots=8
 def test_error_on_one_rank_raises_on_all(): ...
 def test_surprise_equals_the_benchmarks_surge(): ...
+# in test_benchmark_scoring.py
+def test_threshold_is_zero_if_entries_do_not_fill_the_allowance(): ...  # none, and one at 0.7
+def test_threshold_does_not_depend_on_whether_zeros_are_kept(): ...
 ```
 
 - [ ] Verify: 49,152 pairs in 24 calls, with 50,000 items, take under 1 second in one process.
@@ -155,12 +167,14 @@ class NewAccountDetector(BaseDetector):
                  calibration: int = 14, **counting): ...
 ```
 
-- [ ] `record_pairs` is called before `guard.step()`, with the positives of the batch whose update has just finished, one user per row. It keeps a copy and never raises on a sharded model; the next check raises instead. With a pipeline that looks ahead, the loop must pass the finished batch, not the one just loaded. The docstring says so.
+- [ ] `record_pairs` is called before `guard.step()`, with the positives of the batch whose update has just finished, one user per row. It keeps a copy and never raises on a sharded model; the next check raises instead. It refuses what `NewAccounts.add` refuses, and rows at or above the table's `num_embeddings`. (A sharded collection has no `embedding_bag_configs()` in torchrec 1.9.2, but holds the configurations in `_table_name_to_config`.) With a pipeline that looks ahead, the loop must pass the finished batch, not the one just loaded. The docstring says so.
 - [ ] `needs` may now hold "pairs", which a sharded model offers too. Update `BaseDetector` and `_check_needs`. `add_detector` refuses a `table` that is not watched.
-- [ ] If no rank recorded pairs since the last check, `step()` raises `RuntimeError` on every rank and names the table and `record_pairs`. A rank without pairs is fine if another has some.
+- [ ] Every rank calls `record_pairs` at least once before every `step()`, for each table that a detector needs pairs of. A rank without positives in a batch passes empty tensors. `step()` notes on each rank whether the call was made, also on the steps between two checks. If one was missing, on any rank and at any step since the last check, the next check raises `RuntimeError` on every rank and names the table and `record_pairs`. The missing call is passed on as the `error` of `NewAccounts.add`, so no rank is left waiting. The docstring warns not to put the call under `if rank == 0`.
 - [ ] Alerts carry the step at which the window closed, `row_id`, the score, and the numbers of users and new accounts. The message states these numbers and no probability. One alert per row and window.
-- [ ] A given `threshold` starts after `age` windows. Without one, the threshold comes from the next `calibration` windows, by `choose_threshold` with `budget`. Its allowance counts two lookups per pair, as in the benchmark; say so. An attack during calibration raises the threshold: the docstring warns of it. If the threshold is 0, only rows above 0 are flagged. Import `scoring` inside the function, so that detectors do not load the benchmark.
-- [ ] Until then `check` returns no alert, and `detector.state` is "warming up", "calibrating" or "watching". Warn once, on global rank 0, that nothing is detected yet and for how many pairs.
+- [ ] A given `threshold` starts after `age` windows. Without one, the threshold comes from the next `calibration` windows, by `choose_threshold` with `budget`. Its allowance counts two lookups per pair, as in the benchmark; say so. An attack during calibration raises the threshold: the docstring warns of it. If the threshold is 0, only rows above 0 are flagged. The allowance uses `window_pairs`, not the pairs a window holds beyond it, so that it is known in advance. Import `scoring` inside the function, so that detectors do not load the benchmark.
+- [ ] Without a given threshold, creating the detector raises `ValueError` if that allowance is below 1, because no threshold could then be chosen, or above `keep`, because missing entries could then be rows that were cut instead of zeros. The message gives the smallest `calibration` that works, or the `keep` needed.
+- [ ] Until then `check` returns no alert, and `detector.state` is "warming up", "calibrating" or "watching". Warn once, on global rank 0, that nothing is detected yet and for how many pairs. The same warning says how many pairs the age covers, `age * window_pairs`, and that accounts used for longer than that before an attack are not seen.
+- [ ] The docstring says that `window_pairs` should be about a day of the user's own positives, over all ranks. With the default, 14 windows are 1.4 days at 500,000 positives a day, and an attacker need only prepare that far ahead.
 - [ ] `TemporalAccessDetector` moves to `embedguard.experimental`, because the design found that it does not work and its successor is not built. README and docstrings follow.
 - [ ] Write the failing tests:
 
@@ -168,7 +182,13 @@ class NewAccountDetector(BaseDetector):
 def test_target_of_new_accounts_is_named(): ...      # plain model, small windows
 def test_item_that_surges_among_old_users_is_not_named(): ...
 def test_no_pairs_raises(): ...                       # plain, and on all of 2 ranks
-def test_one_rank_without_pairs_is_fine(): ...
+def test_rank_that_passes_empty_pairs_is_fine(): ...
+def test_rank_that_never_calls_raises_on_all(): ...
+def test_skipped_step_within_an_interval_raises(): ...    # check_interval=10, one call missing
+def test_quiet_calibration_gives_a_threshold_of_zero():
+    # no new account during calibration: no error, and a target attacked later is named
+def test_settings_without_an_allowance_are_refused(): ...   # window_pairs=1000; and keep too low
+def test_warning_states_the_age_in_pairs(): ...
 def test_no_alert_and_a_warning_during_warm_up(): ...
 def test_threshold_equals_choose_threshold(): ...
 def test_all_ranks_raise_the_same_alerts(): ...       # 2 ranks, table-wise and row-wise
@@ -189,14 +209,14 @@ def test_batch_memory_can_be_reused(): ...
 class PairScorer(Protocol):     # beside RowScorer
     name: str
     def windows(self, events: Events, start: int, end: int) -> Scores: ...
-        # positions of events; feeds every event before `end` in order, and scores from `start`
+        # positions of events; feeds the events before `end` in order, and scores from `start`
 ```
 
-- [ ] `NewAccountScorer` wraps `NewAccounts` in one process, in steps of 2,048 pairs. Its windows are aligned with the replay's, so both kinds of detector have the same number of lookups and the same allowance. State in the report that it reads pairs, which the guard gets in full, while the others read the guard's view.
+- [ ] `NewAccountScorer` wraps `NewAccounts` in one process, in steps of 2,048 pairs. Its windows are aligned with the replay's, so both kinds of detector have the same number of lookups and the same allowance. A period does not start at a multiple of 49,152 pairs, so each period gets a run of its own, which leaves out the first `start % 49_152` pairs of the stream. This is a guard that was attached less than one window late. `start` is the replay's, a multiple of 2,048. State in the report that it reads pairs, which the guard gets in full, while the others read the guard's view.
 - [ ] The state at the start of the attack is computed once per stream and copied for each target, unless accounts were prepared earlier.
 - [ ] `recall_table` accepts both kinds. Thresholds, flag limits, credit and intervals are those of the baselines.
-- [ ] The default run adds the settings `prepared=7` and `prepared=21`, and the headline setting again on streams with 40 and with 200 campaigns, with one target per group and stream. The report has a section "Where this detector fails", which holds these rows whatever they show, next to the headline. A detector that passes is reported as "passes on synthetic data, for accounts first used less than 14 days before".
-- [ ] `RowScorer` results must have one score per row: raise `ValueError` if `score.shape != counts.shape`. Refuse negative scores in the same place as NaN, before `keep` is applied.
+- [ ] The default run adds the settings `prepared=7` and `prepared=21`, and the headline setting again on streams with 40 and with 200 campaigns, with one target per group and stream. The report has a section "Where this detector fails", which holds these rows whatever they show, next to the headline. A detector that passes is reported as "passes on synthetic data, for accounts first used less than 688,128 pairs, 14 days of this stream, before".
+- [ ] Refuse negative scores of a `RowScorer` in the same place as NaN, before `keep` is applied.
 - [ ] Write the failing tests:
 
 ```python
@@ -206,11 +226,10 @@ def test_copied_state_equals_a_full_run(): ...
 def test_new_account_scorer_finds_a_known_target(): ...     # 1% fakes at budget 100, small stream
 def test_long_prepared_accounts_are_missed(): ...           # 21 days: found neither at 10 nor 100
 def test_limits_are_in_the_report(): ...
-def test_score_of_the_wrong_shape_is_refused(): ...
 def test_negative_score_outside_keep_is_refused(): ...
 ```
 
 - [ ] Expected, from the probe on other streams: recall near 1 at 10 flags in the headline setting, 0 for `prepared=21`, and between 0.1 and 0.9 with 200 campaigns. A very different result is a reason to look for a mistake, not to change a setting.
 - [ ] Verify: `--quick` still takes under 2 minutes in CI. State in the pull request how long the default run took and everything it found.
-- [ ] README: describe the detector, `record_pairs`, the warm-up and the two limits. Publish no recall figure.
+- [ ] README: describe the detector, `record_pairs`, the warm-up and the two limits. Give the age in pairs, and say how to set `window_pairs` for one's own traffic. Publish no recall figure.
 - [ ] Commits: `Score detectors that read user and item pairs`, `Report where the new-account detector fails`
