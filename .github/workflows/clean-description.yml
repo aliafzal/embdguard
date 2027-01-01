@@ -1,27 +1,34 @@
 name: Remove automatic footers
 
-# Removes the footer that is added automatically to the end of pull request
-# descriptions and comments. Never checks out or runs code from the pull request.
+# Removes the footer that is added automatically to the end of pull request and
+# issue descriptions, and of comments on both. Never checks out or runs code from
+# the pull request.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize, labeled]
+  issues:
+    types: [opened, edited]
+  # Comments on issues and on pull requests.
   issue_comment:
     types: [created, edited]
 
 permissions:
+  issues: write
   pull-requests: write
 
 concurrency:
-  group: remove-footers-${{ github.event.comment.id || github.event.pull_request.number }}
+  group: remove-footers-${{ github.event.comment.id || github.event.pull_request.number || github.event.issue.number }}
 
 jobs:
   clean:
     # Pull requests from forks get a read-only token, so the edit would fail.
-    # Comments are cleaned only on pull requests, and only the owner's own.
+    # Issues and comments are cleaned only when the owner wrote them.
     if: >-
       (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      (github.event_name == 'issues' &&
+      github.event.issue.user.login == github.repository_owner) ||
+      (github.event_name == 'issue_comment' &&
       github.event.comment.user.login == github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -30,6 +37,8 @@ jobs:
       TARGET: >-
         ${{ github.event_name == 'issue_comment'
         && format('repos/{0}/issues/comments/{1}', github.repository, github.event.comment.id)
+        || github.event_name == 'issues'
+        && format('repos/{0}/issues/{1}', github.repository, github.event.issue.number)
         || format('repos/{0}/pulls/{1}', github.repository, github.event.pull_request.number) }}
     steps:
       - name: Remove the footer
